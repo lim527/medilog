@@ -1,0 +1,43 @@
+"""
+경계 분류 모델 학습 모듈 (A안).
+
+KLUE-RoBERTa(configs/default.yaml의 training.boundary_model)를 파인튜닝해서,
+문서 내 각 토큰이 "청크 경계"인지 분류하는 모델을 학습한다. 학습된 체크포인트는
+src/chunking/learned_chunker.py에서 로드해서 사용한다.
+
+A안 도입 여부는 이번 주 B안(규칙 기반) 결과를 보고 결정하므로, 현재는 뼈대만 작성한다.
+체크포인트(*.pt, *.bin, *.safetensors)는 .gitignore에 의해 커밋되지 않는다.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+
+def build_boundary_labels(document_text: str, chunk_boundaries: list[int]) -> list[int]:
+    """정답 경계 위치로부터 토큰 단위 레이블(0/1)을 생성.
+
+    입력:
+        document_text: 원본 문서 텍스트
+        chunk_boundaries: 정답 경계의 문자 오프셋 리스트 (규칙 기반 결과나 사람이 라벨링한 경계)
+    출력: 토큰 시퀀스 길이와 같은 0/1 레이블 리스트 (1 = 해당 토큰 뒤에서 경계)
+    """
+    raise NotImplementedError  # TODO: 토크나이저로 토큰화 후 경계 위치에 1 할당
+
+
+def build_training_dataset(documents: list[str], boundaries_list: list[list[int]], tokenizer) -> Any:
+    """여러 문서에 대해 학습용 데이터셋(토큰화 + 레이블)을 구성.
+
+    입력: documents, boundaries_list (문서별 경계 리스트), tokenizer
+    출력: 학습에 사용할 Dataset 객체 (input_ids, labels 등 포함)
+    """
+    raise NotImplementedError  # TODO: build_boundary_labels를 문서별로 호출 후 Dataset 구성
+
+
+def train(config_path: str) -> str:
+    """configs/default.yaml 설정으로 경계 분류 모델을 학습.
+
+    입력: config_path (configs/default.yaml 경로)
+    출력: 학습 완료 후 저장된 체크포인트 경로 (문자열)
+    """
+    raise NotImplementedError  # TODO: KLUE-RoBERTa 로드 -> fine-tuning -> 체크포인트 저장

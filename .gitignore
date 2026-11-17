@@ -221,3 +221,25 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# ===== MediLog 프로젝트 전용 규칙 =====
+# AI-Hub 원본 데이터는 재배포 금지 -> raw/interim 안의 실제 파일은 절대 커밋하지 않음
+data/raw/*
+data/interim/*
+!data/raw/.gitkeep
+!data/interim/.gitkeep
+
+# 비밀값 / API 키
+.env
+*.key
+*api_key*
+credentials.json
+
+# 모델 체크포인트 (용량이 크고 재현 가능하므로 커밋하지 않음)
+*.pt
+*.bin
+*.safetensors
+
+# 실험 결과물 (큰 파일 위주, 코드로 재생성 가능)
+results/*
+!results/.gitkeep

@@ -1,0 +1,10 @@
+pandas
+numpy
+pyyaml
+tqdm
+kiwipiepy
+transformers
+sentence-transformers
+torch
+faiss-cpu
+scikit-learn
