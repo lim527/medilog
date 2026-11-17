@@ -1,0 +1,84 @@
+# 프로젝트 맥락 (MediLog)
+
+팀원과 Claude Code가 작업을 시작하기 전에 먼저 읽는 문서. 결정 사항이 바뀌면 이 문서를 같이 고친다.
+
+## 1. 연구 주제: 처방 관계 보존 청킹
+
+의료 처방 기록 RAG에서 문서를 청크로 나눌 때 **약물명·용량·복용 횟수·진료 날짜의 관계가 끊기지 않게** 하는 청킹 방법을 연구한다.
+
+- 문제: 고정 길이로 자르면 "암로디핀"과 "10mg", "2026-09-03"이 서로 다른 청크로 갈라져서, 검색된 청크만으로는 "지금 몇 mg을 먹는지"에 답할 수 없거나 다른 약·다른 날짜의 값을 잘못 연결한다(오연결).
+- 데이터: 실제 환자 정보 대신 규칙과 난수로 만든 가상 환자 기록을 쓴다 (`README.md`의 "데이터 파이프라인" 참고).
+
+## 2. A안 확정 (2026-11-18)
+
+학습 기반 청킹(A안)을 진행하기로 확정했다.
+
+- 모델: KLUE-RoBERTa(`klue/roberta-base`, `configs/default.yaml`의 `training.boundary_model`)로 **경계 분류**를 학습한다. 문서의 각 위치가 청크 경계인지 분류한다.
+- 실험 단계: A0~A3 (청킹 계획서 6.5절)
+  - A0: 인접한 두 문장만 입력으로 경계 분류 (기본 모델)
+  - A1: 앞뒤 주변 문맥 문장을 입력에 추가 (문맥 이해 효과 확인)
+  - A2: 원문에서 추출한 날짜·약물 정보를 입력에 추가 (관계 정보 활용 효과 확인)
+    - 정답 JSON의 처방 ID나 속성은 모델 입력에 절대 넣지 않는다
+  - A3: 새 모델 학습이 아니라, A2 모델의 경계 확률로 청크를 만드는 추론 단계 최적화
+    - 경계 임계값과 최대 청크 크기를 Validation에서 고른다
+    - Test 결과를 본 뒤에는 임계값과 크기를 다시 바꾸지 않는다
+- 학습 설정 (6.4절): KLUE-RoBERTa-base, 이진 분류, Cross-Entropy, AdamW, lr 2e-5/3e-5, 최대 5 epoch, batch 8/16, 모델 선택 기준은 Validation Boundary F1
+- 경계 라벨: `0` / `1` / `ambiguous`
+  - `1`: 경계, `0`: 경계 아님
+  - `ambiguous` (6.3절 ④, 6.8절, 14.2절)
+    - 대상: 공통 속성 문장, 이전 처방 참조 문장, 한 문장 다중 처방
+    - 0이나 1로 억지로 라벨링하지 않고 ambiguous로 따로 관리한다
+    - 이진 분류 학습에서는 제외한다
+    - 최종 평가에서는 제외하지 않고 "어려운 평가 집합"으로 따로 보고한다
+    - 문장 경계 분류는 한 문장 안의 여러 처방을 나눌 수 없다는 한계가 있다. 파일럿에서 빈도와 오류율을 재고, 영향이 크면 구절 단위 분할을 검토한다 (처음부터 필수 범위는 아님)
+- Ablation (6.6절): 주변 문맥 제거 / 날짜 정보 제거 / 약물 정보 제거 / 임계값 조정 제거 → Boundary F1, 관계 완전성, 최종 답변 정확도 변화 분석
+- 라벨 재료: `data/gold/record_spans.jsonl`의 `sentences`(문장 위치, 방문, rx_ids, kind). 경계 라벨 생성 코드만 이 파일을 읽는다.
+
+## 3. 비교 기준 (청킹 방법)
+
+`configs/default.yaml`의 `chunking.methods`와 `src/chunking/`의 모듈이 1:1로 대응한다.
+
+| 방법 | 모듈 | 설명 |
+| --- | --- | --- |
+| Fixed-size | `fixed_chunker.py` | 토큰 길이 고정. 크기 후보 64/128/256/512/1024 |
+| Structure-aware | `structure_chunker.py` | 문서 구조(방문, 줄, 문장) 기준 |
+| Simple Rule (R0) | `simple_rule_chunker.py` | 처방 1건 = 청크 1개 |
+| 규칙 기반 (B안) | `rule_chunker.py` | R1 약+속성 / R2 날짜 연결 / R3 과거-현재 연결 |
+| 학습 기반 (A안) | `learned_chunker.py` | KLUE-RoBERTa 경계 분류 |
+
+## 4. 지표
+
+질문(`qid`) 단위로 계산하고 청킹 방법별로 모은다 (`docs/schemas.md` 4장).
+
+| 지표 | 의미 |
+| --- | --- |
+| Evidence Recall@K | 정답 근거가 Top-K(1/3/5) 검색 결과에 하나라도 들어 있는가 |
+| 관계 완전성 (relation_complete) | 정답 근거 span이 **전부** 검색 결과에 들어 있는가 |
+| 혼입 (distractor_contamination) | 정답처럼 보이는 오답 처방(`distractor_rx_ids`)이 섞였는가 |
+| 검색 토큰 수 (retrieved_token_count) | Top-K 청크의 토큰 수 합 (비용) |
+| 답변 정확도 (answer_correct) | 생성 답변이 정답과 일치하는가 |
+| 오연결 (mislink_error) | 다른 약·다른 날짜의 값을 답했는가 |
+
+## 5. 역할
+
+| 역할 | 담당 영역 |
+| --- | --- |
+| 역할1 | 데이터 생성 (가상 환자/진료 기록) |
+| 역할2 | 질문·평가 데이터 생성 |
+| 역할3 | 검색·기본 RAG |
+| 역할4 | 규칙 기반 청킹 |
+
+담당자 이름은 `README.md`의 역할 분담 표에 적는다.
+
+## 6. 현재 진행 상황 (2026-11-18 기준)
+
+- 완료 (`feat/drug-list` 브랜치, main 머지 전)
+  - 약물 목록 30종 (`configs/drug_list.csv`)
+  - 가상 환자 30명 생성 + 생성 규칙 검사 (`generate_patients.py`, `validate_records.py`)
+  - 정답 JSON → 표형·서술형 문서 변환, 정답 위치(span)·문장 기록 분리 저장 (`render_records.py`)
+  - 샘플 5명 정리 (`docs/sample_patients.md`)
+- 아직 안 함 (뼈대만 있음)
+  - 텍스트 정규화 (`normalize.py`), 환자 단위 분할 (`split_dataset.py` → `data/splits/`)
+  - 평가 질문 생성 (`generate_questions.py`)
+  - 청킹 5종, 임베딩·검색, 평가 코드
+  - A안 경계 라벨 생성과 학습 (`train_boundary.py`)

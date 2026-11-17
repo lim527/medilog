@@ -22,7 +22,7 @@ HARD_CASE_NAMES = {
     "drug_switch": "drug_switch 있음",
     "stop": "stop 있음",
     "poly4": "한 방문 약 4개 이상",
-    "confusable": "혼동 쌍(confusable_with) 동시 보유",
+    "confusable": "혼동 쌍(confusable_with)을 같은 방문에 함께 복용",
     "freq_only": "횟수만 바뀐 dose_change",
 }
 
@@ -35,21 +35,22 @@ def hard_cases(patient: dict[str, Any], drugs: dict[str, dict]) -> set[str]:
     """환자가 해당하는 어려운 사례 이름 집합 (HARD_CASES + "any_change")."""
     found = set()
     rx_by_id = _rx_index(patient)
-    names = set()
     for v in patient["visits"]:
         active = [rx for rx in v["prescriptions"] if rx["status"] != "stop"]
         if len(active) >= 4:
             found.add("poly4")
+        # 혼동 쌍은 같은 방문에 함께 복용 중(중단 제외)일 때만 센다
+        names = {rx["drug"] for rx in active}
+        if any(drugs[rx["drug_id"]]["confusable_with"] in names for rx in active):
+            found.add("confusable")
         for rx in v["prescriptions"]:
-            names.add(rx["drug"])
             if rx["status"] in ("dose_change", "drug_switch", "stop"):
                 found.update([rx["status"], "any_change"])
             if rx["status"] == "dose_change":
-                prev = rx_by_id[rx["previous_rx_id"]]
-                if rx["dose"] == prev["dose"] and rx["freq"] != prev["freq"]:
+                # previous_rx_id가 잘못된 경우는 validate_patient가 오류로 모으므로 여기서는 건너뛴다
+                prev = rx_by_id.get(rx["previous_rx_id"])
+                if prev and rx["dose"] == prev["dose"] and rx["freq"] != prev["freq"]:
                     found.add("freq_only")
-    if any(drugs[d]["confusable_with"] in names for d in drugs if drugs[d]["name"] in names):
-        found.add("confusable")
     return found
 
 
@@ -70,7 +71,7 @@ def validate_patient(patient: dict[str, Any], drugs: dict[str, dict], end_date: 
         err(f"{pid}: data_end_date({end_date}) 이후 방문이 있음 {[v['date'] for v in visits]}")
 
     groups_ever = set()
-    stopped = set()
+    removed = set()
     prev_rx = {}  # 직전 방문의 rx_id -> rx
     for v in visits:
         vid = v["visit_id"]
@@ -87,8 +88,8 @@ def validate_patient(patient: dict[str, Any], drugs: dict[str, dict], end_date: 
             rid, st, did = rx["rx_id"], rx["status"], rx["drug_id"]
             if rx["drug"] != drugs[did]["name"]:
                 err(f"{rid}: drug 이름이 drug_id와 다름")
-            if did in stopped:
-                err(f"{rid}: stop한 약 {did}가 다시 등장")
+            if did in removed:
+                err(f"{rid}: stop 또는 drug_switch로 빠진 약 {did}가 다시 등장")
             if st not in STATUSES:
                 err(f"{rid}: 알 수 없는 status {st}")
                 continue
@@ -104,17 +105,24 @@ def validate_patient(patient: dict[str, Any], drugs: dict[str, dict], end_date: 
                 g = drugs[did]["exclusive_group"]
                 if did == prev["drug_id"] or not g or g != drugs[prev["drug_id"]]["exclusive_group"]:
                     err(f"{rid}: drug_switch가 같은 그룹의 다른 약이 아님")
+                removed.add(prev["drug_id"])  # 바꾸기 전 약은 이후 방문에 다시 나오면 안 됨
                 continue
             if did != prev["drug_id"]:
                 err(f"{rid}: {st}인데 이전 처방과 약이 다름")
             if st == "stop":
                 if any(rx[k] is not None for k in ("dose", "freq", "timing", "days")):
                     err(f"{rid}: stop인데 dose/freq/timing/days가 null이 아님")
-                stopped.add(did)
+                removed.add(did)
             elif st == "dose_change" and (rx["dose"], rx["freq"]) == (prev["dose"], prev["freq"]):
                 err(f"{rid}: dose_change인데 용량·횟수가 그대로")
             elif st == "maintain" and (rx["dose"], rx["freq"]) != (prev["dose"], prev["freq"]):
                 err(f"{rid}: maintain인데 용량·횟수가 바뀜")
+        # 직전 방문에서 복용 중이던 처방은 이번 방문에 후속 처방(maintain/dose_change/drug_switch/stop)이
+        # 정확히 하나 있어야 한다 (기록 없이 사라지거나 이력이 두 갈래로 나뉘면 안 됨)
+        refs = Counter(rx["previous_rx_id"] for rx in rxs if rx["previous_rx_id"] is not None)
+        for prid, prx in prev_rx.items():
+            if prx["status"] != "stop" and refs[prid] != 1:
+                err(f"{vid}: 직전 처방 {prid}의 후속 처방이 {refs[prid]}개 (정확히 1개여야 함)")
         prev_rx = {rx["rx_id"]: rx for rx in rxs}
 
     if THYROID_GROUPS <= groups_ever:
@@ -195,7 +203,7 @@ def validate_rendered(records: list[dict[str, Any]], patients: list[dict[str, An
                        and t["start"] <= s["start"] and s["end"] <= t["end"] for t in sents):
                 err(f"{doc}: {s['rx_id']} span이 해당 처방 문장 안에 없음")
         for v in p["visits"]:
-            d = date.fromisoformat(v["date"])
+            d = date.fromisoformat(v["date"])  # 렌더러와 독립적으로 기대 날짜 문자열을 만든다
             want = v["date"] if r["format"] == "table" else f"{d.year}년 {d.month}월 {d.day}일"
             ds = [s for s in r["date_spans"] if s["visit_id"] == v["visit_id"]]
             if len(ds) != 1 or text[ds[0]["start"]:ds[0]["end"]] != want:

@@ -11,11 +11,12 @@
 
 주의: previous_rx_id는 이전 용량/이전 약 이름을 문장에 쓰기 위해서만 읽고, 출력에는 넣지 않는다.
 
-실행: python -m src.preprocess.render_records
+실행: python -m src.preprocess.render_records [--show-spans P001]
 """
 
 from __future__ import annotations
 
+import argparse
 import json
 import random
 import re
@@ -25,7 +26,7 @@ from typing import Any
 
 import yaml
 
-from src.preprocess.generate_patients import ROOT, load_drugs
+from src.preprocess.generate_patients import ROOT, load_drugs, write_jsonl
 from src.preprocess.validate_records import validate_rendered
 
 TEXT_KEYS = ("document_id", "patient_id", "format", "text")
@@ -367,14 +368,12 @@ def summarize(records: list[dict]) -> str:
     return "\n".join(lines)
 
 
-def _write_jsonl(path, rows) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "w", encoding="utf-8", newline="\n") as f:
-        for r in rows:
-            f.write(json.dumps(r, ensure_ascii=False) + "\n")
-
-
 def main() -> None:
+    parser = argparse.ArgumentParser(description="정답 JSON을 진료 기록 문서로 변환")
+    parser.add_argument("--show-spans", metavar="PATIENT_ID", action="append", default=[],
+                        help="이 환자의 표형·서술형 문서를 span을 [[ ]]로 감싸 출력 (여러 번 지정 가능)")
+    args = parser.parse_args()
+
     with open(ROOT / "configs/default.yaml", encoding="utf-8") as f:
         cfg = yaml.safe_load(f)
     paths = cfg["paths"]
@@ -385,11 +384,17 @@ def main() -> None:
     records = render_all(patients, drugs, cfg["seed"])
     validate_rendered(records, patients)
 
-    _write_jsonl(ROOT / paths["records"], ({k: r[k] for k in TEXT_KEYS} for r in records))
-    _write_jsonl(ROOT / paths["record_spans"],
-                 ({k: r[k] for k in ("document_id", "patient_id", "format", "spans", "date_spans", "sentences")}
-                  for r in records))
+    write_jsonl(ROOT / paths["records"], ({k: r[k] for k in TEXT_KEYS} for r in records))
+    write_jsonl(ROOT / paths["record_spans"],
+                ({k: r[k] for k in ("document_id", "patient_id", "format", "spans", "date_spans", "sentences")}
+                 for r in records))
     print(f"저장: {paths['records']}, {paths['record_spans']} (검사 통과)\n")
+    for r in records:
+        if r["patient_id"] in args.show_spans:
+            print(f"===== {r['document_id']} =====\n{mark_spans(r)}\n")
+    missing = set(args.show_spans) - {r["patient_id"] for r in records}
+    if missing:
+        print(f"--show-spans: 없는 환자 {sorted(missing)}\n")
     print(summarize(records))
 
 

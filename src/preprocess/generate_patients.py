@@ -35,6 +35,14 @@ FIRST_DAY, LAST_DAY = date(2026, 3, 1), date(2026, 9, 30)
 MAX_TRIES = 10000
 
 
+def write_jsonl(path: Path, rows) -> None:
+    """한 줄에 JSON 하나씩 저장. 상위 폴더를 만들고, OS와 상관없이 줄바꿈은 LF로 통일한다."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        for r in rows:
+            f.write(json.dumps(r, ensure_ascii=False) + "\n")
+
+
 def load_drugs(path: Path) -> dict[str, dict]:
     """drug_list.csv를 {drug_id: 행} 으로 읽는다. doses/freq_options는 리스트로 바꾼다."""
     with open(path, encoding="utf-8") as f:
@@ -90,10 +98,11 @@ def generate_patient(pid: str, rng: random.Random, drugs: dict[str, dict],
             if d["exclusive_group"]:
                 groups_ever.add(d["exclusive_group"])
 
-        def add_random_new():
+        def add_random_new() -> bool:
             cands = [d for d in drugs.values() if ok(d)]
             if cands:
                 add(rng.choice(cands), "new")
+            return bool(cands)
 
         if vi == 1:
             k = rng.randint(4, 6) if poly else rng.randint(2, 3)
@@ -101,7 +110,9 @@ def generate_patient(pid: str, rng: random.Random, drugs: dict[str, dict],
                 if ok(drugs[i]):
                     add(drugs[i], "new")
             while len(rxs) < k:
-                add_random_new()
+                if not add_random_new():
+                    raise RuntimeError(f"{vid}: 첫 방문 약 {k}개를 채울 수 없음 (현재 {len(rxs)}개). "
+                                       "drug_list.csv의 약 수나 exclusive_group 제약을 확인할 것")
         else:
             for p in prev:
                 d = drugs[p["drug_id"]]
@@ -186,17 +197,19 @@ def main() -> None:
     args = parser.parse_args()
     if args.n < 1:
         parser.error("--n은 1 이상이어야 합니다")
+    if args.n < 10:
+        print(f"경고: --n {args.n}은 10 미만이라 어려운 사례 목표(5종 x 2명)가 한 환자에게 겹쳐 배정됩니다. "
+              "생성이 느리거나 실패할 수 있습니다.")
 
-    cfg = yaml.safe_load(open(ROOT / "configs/default.yaml", encoding="utf-8"))
+    with open(ROOT / "configs/default.yaml", encoding="utf-8") as f:
+        cfg = yaml.safe_load(f)
     drugs = load_drugs(ROOT / cfg["paths"]["drug_list"])
     end_date = cfg["data_end_date"]  # YAML이 date로 읽음
     patients = generate_patient_cohort(args.n, cfg["seed"], drugs, end_date)
     validate_patients(patients, drugs, end_date)
 
-    out = ROOT / cfg["paths"]["gold_dir"] / "patients.jsonl"
-    with open(out, "w", encoding="utf-8") as f:
-        for p in patients:
-            f.write(json.dumps(p, ensure_ascii=False) + "\n")
+    out = ROOT / cfg["paths"]["patients"]
+    write_jsonl(out, patients)
     print(f"저장: {out.relative_to(ROOT)}")
     print(summarize(patients, drugs))
 

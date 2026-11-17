@@ -1,11 +1,16 @@
 # CLAUDE.md
 
+**작업 전에 `docs/project_context.md`를 먼저 읽는다.**
+
 이 문서는 팀원들이 Claude Code로 MediLog 저장소를 작업할 때 지켜야 하는 규칙이다.
 
 ## 데이터 규칙
 
 - `data/raw/`의 원본 데이터는 **절대 수정하지 않는다**. 전처리 결과는 `data/interim/` 또는 `data/synthetic/`에 새로 만든다.
 - 정답 JSON(`data/gold/`)과 그 안의 `previous_rx_id`, `distractor_rx_ids` 필드는 **청킹·임베딩·검색 코드에서 읽지 않는다**. 평가 코드(`src/evaluation/`)에서만 사용한다. (정답을 미리 알고 만든 검색 결과는 평가 의미가 없기 때문)
+  - 예외: 데이터 생성 코드(`src/preprocess/generate_patients.py`, `render_records.py`, `validate_records.py`)는 정답을 만들고 문장으로 옮기고 검사하기 위해 이 필드를 읽고 쓸 수 있다. 단, 문서 본문(`data/synthetic/records.jsonl`)에는 넣지 않는다.
+- 청킹·임베딩·검색 코드는 `data/synthetic/records.jsonl`의 `text`만 읽는다. `data/gold/`(`patients.jsonl`, `record_spans.jsonl`)는 평가 코드와 경계 라벨 생성 코드만 읽는다.
+- status 코드 5개(`new`, `maintain`, `dose_change`, `drug_switch`, `stop`)와 ID 형식(`P001`, `P001-V1`, `P001-V1-R1` 등)은 `docs/schemas.md`를 따른다.
 - AI-Hub 71874, 71875 JSON 파일은 `encoding='utf-8-sig'`로 연다 (BOM 포함).
 
 ## 코드 규칙
