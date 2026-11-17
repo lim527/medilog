@@ -3,6 +3,7 @@
 # (CLAUDE.md 규칙: "경로는 하드코딩하지 말고 config에서 읽는다")
 
 seed: 42
+data_end_date: 2026-11-15   # 가상 환자 방문 날짜의 상한 (모든 방문일 <= 이 날짜)
 
 # ===== 경로 =====
 paths:
@@ -13,6 +14,7 @@ paths:
   splits_dir: data/splits            # 환자 ID 단위 train/val/test 분할 파일
   evaluation_dir: data/evaluation    # 평가 질문셋, 평가 결과 중간 산물
   results_dir: results               # 실험 결과 (리포트, 표, 그림 등)
+  drug_list: configs/drug_list.csv   # 가상 환자 생성에 쓰는 약물 목록 (30종)
 
 # ===== 데이터 분할 =====
 split:

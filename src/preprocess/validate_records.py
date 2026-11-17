@@ -1,35 +1,161 @@
 """
 생성된 가상 환자 데이터(data/gold/, data/synthetic/)의 무결성을 검증하는 모듈.
 
-예: previous_rx_id가 실제로 존재하는 rx_id를 가리키는지, status가 4종류
-(신규/유지/용량변경/중단) 중 하나인지, 렌더링된 문서의 오프셋이 실제 텍스트와
-일치하는지 등을 점검한다. 데이터 생성 파이프라인 마지막 단계에서 실행한다.
+- validate_patients(): 정답 JSON(docs/schemas.md 1장)이 생성 규칙과 제약을 지키는지 검사.
+  generate_patients.py가 생성 직후 자동으로 호출하며, 하나라도 어기면 ValueError를 낸다.
+- hard_cases(): 환자 한 명이 어떤 "어려운 사례"에 해당하는지 계산 (생성기와 요약에서 공통 사용).
 """
 
 from __future__ import annotations
 
+from collections import Counter
+from datetime import date
 from typing import Any
 
+STATUSES = {"new", "maintain", "dose_change", "drug_switch", "stop"}
+THYROID_GROUPS = {"thyroid_hypo", "thyroid_hyper"}
+HARD_CASES = ["dose_change", "drug_switch", "stop", "poly4", "confusable", "freq_only"]
+HARD_CASE_NAMES = {
+    "dose_change": "dose_change 있음",
+    "drug_switch": "drug_switch 있음",
+    "stop": "stop 있음",
+    "poly4": "한 방문 약 4개 이상",
+    "confusable": "혼동 쌍(confusable_with) 동시 보유",
+    "freq_only": "횟수만 바뀐 dose_change",
+}
 
-def validate_patient_schema(patient: dict[str, Any]) -> list[str]:
-    """정답 JSON 스키마(docs/schemas.md)를 따르는지 검증.
 
-    입력: 환자 dict (patient_id, visits 포함)
-    출력: 발견된 오류 메시지 리스트 (문제 없으면 빈 리스트)
+def _rx_index(patient: dict[str, Any]) -> dict[str, dict]:
+    return {rx["rx_id"]: rx for v in patient["visits"] for rx in v["prescriptions"]}
+
+
+def hard_cases(patient: dict[str, Any], drugs: dict[str, dict]) -> set[str]:
+    """환자가 해당하는 어려운 사례 이름 집합 (HARD_CASES + "any_change")."""
+    found = set()
+    rx_by_id = _rx_index(patient)
+    names = set()
+    for v in patient["visits"]:
+        active = [rx for rx in v["prescriptions"] if rx["status"] != "stop"]
+        if len(active) >= 4:
+            found.add("poly4")
+        for rx in v["prescriptions"]:
+            names.add(rx["drug"])
+            if rx["status"] in ("dose_change", "drug_switch", "stop"):
+                found.update([rx["status"], "any_change"])
+            if rx["status"] == "dose_change":
+                prev = rx_by_id[rx["previous_rx_id"]]
+                if rx["dose"] == prev["dose"] and rx["freq"] != prev["freq"]:
+                    found.add("freq_only")
+    if any(drugs[d]["confusable_with"] in names for d in drugs if drugs[d]["name"] in names):
+        found.add("confusable")
+    return found
+
+
+def validate_patient(patient: dict[str, Any], drugs: dict[str, dict], end_date: date) -> list[str]:
+    """환자 한 명을 검사해서 오류 메시지 리스트를 돌려준다 (문제 없으면 빈 리스트).
+
+    end_date: 방문 날짜 상한 (configs/default.yaml의 data_end_date)
     """
-    raise NotImplementedError  # TODO: 필수 필드 존재 여부, status 값 범위 등 체크
+    pid = patient["patient_id"]
+    errors = []
+    err = errors.append
+    visits = patient["visits"]
+
+    dates = [date.fromisoformat(v["date"]) for v in visits]
+    if any(a >= b for a, b in zip(dates, dates[1:])):
+        err(f"{pid}: 방문 날짜가 오름차순이 아님 {[v['date'] for v in visits]}")
+    if any(d > end_date for d in dates):
+        err(f"{pid}: data_end_date({end_date}) 이후 방문이 있음 {[v['date'] for v in visits]}")
+
+    groups_ever = set()
+    stopped = set()
+    prev_rx = {}  # 직전 방문의 rx_id -> rx
+    for v in visits:
+        vid = v["visit_id"]
+        rxs = v["prescriptions"]
+        ids = [rx["drug_id"] for rx in rxs]
+        if len(ids) != len(set(ids)):
+            err(f"{vid}: 같은 drug_id가 한 방문에 중복 {ids}")
+        groups = [drugs[i]["exclusive_group"] for i in ids if drugs[i]["exclusive_group"]]
+        if len(groups) != len(set(groups)):
+            err(f"{vid}: 같은 exclusive_group 약이 한 방문에 동시 처방 {groups}")
+        groups_ever.update(groups)
+
+        for rx in rxs:
+            rid, st, did = rx["rx_id"], rx["status"], rx["drug_id"]
+            if rx["drug"] != drugs[did]["name"]:
+                err(f"{rid}: drug 이름이 drug_id와 다름")
+            if did in stopped:
+                err(f"{rid}: stop한 약 {did}가 다시 등장")
+            if st not in STATUSES:
+                err(f"{rid}: 알 수 없는 status {st}")
+                continue
+            if st == "new":
+                if rx["previous_rx_id"] is not None:
+                    err(f"{rid}: new인데 previous_rx_id가 있음")
+                continue
+            prev = prev_rx.get(rx["previous_rx_id"])
+            if prev is None or prev["status"] == "stop":
+                err(f"{rid}: previous_rx_id {rx['previous_rx_id']}가 직전 방문의 유효한 처방이 아님")
+                continue
+            if st == "drug_switch":
+                g = drugs[did]["exclusive_group"]
+                if did == prev["drug_id"] or not g or g != drugs[prev["drug_id"]]["exclusive_group"]:
+                    err(f"{rid}: drug_switch가 같은 그룹의 다른 약이 아님")
+                continue
+            if did != prev["drug_id"]:
+                err(f"{rid}: {st}인데 이전 처방과 약이 다름")
+            if st == "stop":
+                if any(rx[k] is not None for k in ("dose", "freq", "timing", "days")):
+                    err(f"{rid}: stop인데 dose/freq/timing/days가 null이 아님")
+                stopped.add(did)
+            elif st == "dose_change" and (rx["dose"], rx["freq"]) == (prev["dose"], prev["freq"]):
+                err(f"{rid}: dose_change인데 용량·횟수가 그대로")
+            elif st == "maintain" and (rx["dose"], rx["freq"]) != (prev["dose"], prev["freq"]):
+                err(f"{rid}: maintain인데 용량·횟수가 바뀜")
+        prev_rx = {rx["rx_id"]: rx for rx in rxs}
+
+    if THYROID_GROUPS <= groups_ever:
+        err(f"{pid}: thyroid_hypo와 thyroid_hyper 약이 같이 처방됨")
+    if "any_change" not in hard_cases(patient, drugs):
+        err(f"{pid}: maintain이 아닌 변화(dose_change/drug_switch/stop)가 한 번도 없음")
+    return errors
 
 
-def validate_prescription_links(patient: dict[str, Any]) -> list[str]:
-    """처방 간 연결 관계(previous_rx_id)가 올바른지 검증.
+def validate_patients(patients: list[dict[str, Any]], drugs: dict[str, dict], end_date: date) -> None:
+    """전체 환자를 검사하고, 오류가 하나라도 있으면 ValueError를 낸다."""
+    errors = []
+    rx_ids = [rx["rx_id"] for p in patients for v in p["visits"] for rx in v["prescriptions"]]
+    dup = [r for r, c in Counter(rx_ids).items() if c > 1]
+    if dup:
+        errors.append(f"rx_id 중복: {dup}")
+    for p in patients:
+        errors += validate_patient(p, drugs, end_date)
+    need = min(2, len(patients))
+    counts = Counter(c for p in patients for c in hard_cases(p, drugs))
+    for c in HARD_CASES:
+        if counts[c] < need:
+            errors.append(f"어려운 사례 '{HARD_CASE_NAMES[c]}' 환자가 {counts[c]}명 (최소 {need}명)")
+    if errors:
+        raise ValueError("가상 환자 검사 실패:\n" + "\n".join(errors))
 
-    입력: 환자 dict
-    출력: 오류 메시지 리스트
-        - previous_rx_id가 실제 존재하는 rx_id를 가리키는지
-        - status='신규'인데 previous_rx_id가 있으면 오류
-        - status='유지'/'용량변경'/'중단'인데 previous_rx_id가 없으면 오류
-    """
-    raise NotImplementedError  # TODO: rx_id 집합을 만들고 참조 유효성 검사
+
+def summarize(patients: list[dict[str, Any]], drugs: dict[str, dict]) -> str:
+    """환자 수, 방문 수, status별 개수, 방문당 약 개수 분포, 어려운 사례별 환자 수."""
+    visits = [v for p in patients for v in p["visits"]]
+    status = Counter(rx["status"] for v in visits for rx in v["prescriptions"])
+    per_visit = Counter(sum(rx["status"] != "stop" for rx in v["prescriptions"]) for v in visits)
+    hard = Counter(c for p in patients for c in hard_cases(p, drugs))
+    lines = [
+        f"환자 수: {len(patients)}",
+        f"방문 수: {len(visits)}",
+        "status별 개수: " + ", ".join(f"{s}={status[s]}" for s in
+                                     ["new", "maintain", "dose_change", "drug_switch", "stop"]),
+        "방문당 약 개수(stop 제외) 분포: " + ", ".join(f"{k}개={per_visit[k]}" for k in sorted(per_visit)),
+        "어려운 사례별 환자 수:",
+    ]
+    lines += [f"  - {HARD_CASE_NAMES[c]}: {hard[c]}명" for c in HARD_CASES]
+    return "\n".join(lines)
 
 
 def validate_document_offsets(document_text: str, offsets: dict[str, Any]) -> list[str]:
