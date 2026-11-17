@@ -4,10 +4,12 @@
 - validate_patients(): 정답 JSON(docs/schemas.md 1장)이 생성 규칙과 제약을 지키는지 검사.
   generate_patients.py가 생성 직후 자동으로 호출하며, 하나라도 어기면 ValueError를 낸다.
 - hard_cases(): 환자 한 명이 어떤 "어려운 사례"에 해당하는지 계산 (생성기와 요약에서 공통 사용).
+- validate_rendered(): render_records.py가 만든 문서와 정답 위치(spans/date_spans/sentences)를 검사.
 """
 
 from __future__ import annotations
 
+import re
 from collections import Counter
 from datetime import date
 from typing import Any
@@ -158,21 +160,51 @@ def summarize(patients: list[dict[str, Any]], drugs: dict[str, dict]) -> str:
     return "\n".join(lines)
 
 
-def validate_document_offsets(document_text: str, offsets: dict[str, Any]) -> list[str]:
-    """render_records.py가 만든 오프셋이 실제 문서 텍스트와 일치하는지 검증.
+STOP_WORDS = ("중단", "처방하지 않았다")  # 중단 처방의 근거 문장에 들어가야 하는 표현 (둘 중 하나)
+SENTENCE_KINDS = {"date", "diagnosis", "header", "prescription"}
 
-    입력:
-        document_text: 렌더링된 문서 전체 텍스트
-        offsets: {rx_id: {"start": int, "end": int}} 형태의 매핑
-    출력: 오류 메시지 리스트 (예: "start/end가 문서 범위를 벗어남")
+
+def validate_rendered(records: list[dict[str, Any]], patients: list[dict[str, Any]]) -> None:
+    """render_records.py가 만든 문서와 정답 위치(spans/date_spans/sentences)를 검사.
+
+    하나라도 어기면 ValueError를 낸다. 검사 항목:
+    - 치환되지 않은 템플릿 조각("{", "(을)를" 등)이 남아 있지 않음
+    - 모든 span/문장이 문서 범위 안에 있고, 문장은 겹치지 않고 순서대로 놓임
+    - 모든 처방이 문서마다 span을 하나 이상 가지며, 그중 하나에 약 이름이 들어 있음
+    - 중단(stop) 처방의 span에 "중단" 또는 "처방하지 않았다"가 들어 있음
+    - 방문마다 날짜 span이 하나이고 실제 날짜 문자열을 가리킴
+    - 모든 처방 span이 같은 rx_id를 가진 prescription 문장 안에 들어 있음
     """
-    raise NotImplementedError  # TODO: document_text[start:end]가 기대값과 일치하는지 확인
-
-
-def validate_all(gold_dir: str, synthetic_dir: str) -> dict[str, list[str]]:
-    """data/gold/, data/synthetic/ 전체에 대해 위 검증 함수들을 일괄 실행.
-
-    입력: gold_dir, synthetic_dir 경로 (configs/default.yaml 참조)
-    출력: {patient_id: [오류 메시지, ...]} 형태의 dict (오류 없는 환자는 포함 안 함)
-    """
-    raise NotImplementedError  # TODO: 파일 목록 순회 + 위 검증 함수 호출 + 결과 집계
+    errors = []
+    err = errors.append
+    by_pid = {p["patient_id"]: p for p in patients}
+    for r in records:
+        doc, text, p = r["document_id"], r["text"], by_pid[r["patient_id"]]
+        if re.search(r"[{}]|\((을|은|으|과|이)\)", text):
+            err(f"{doc}: 치환되지 않은 템플릿 조각이 남음")
+        for s in r["spans"] + r["date_spans"] + r["sentences"]:
+            if not 0 <= s["start"] < s["end"] <= len(text):
+                err(f"{doc}: 범위 오류 {s}")
+        sents = r["sentences"]
+        if any(a["end"] > b["start"] for a, b in zip(sents, sents[1:])):
+            err(f"{doc}: 문장이 겹치거나 순서가 어긋남")
+        if any(s["kind"] not in SENTENCE_KINDS for s in sents):
+            err(f"{doc}: 알 수 없는 문장 kind")
+        for s in r["spans"]:
+            if not any(t["kind"] == "prescription" and s["rx_id"] in t["rx_ids"]
+                       and t["start"] <= s["start"] and s["end"] <= t["end"] for t in sents):
+                err(f"{doc}: {s['rx_id']} span이 해당 처방 문장 안에 없음")
+        for v in p["visits"]:
+            d = date.fromisoformat(v["date"])
+            want = v["date"] if r["format"] == "table" else f"{d.year}년 {d.month}월 {d.day}일"
+            ds = [s for s in r["date_spans"] if s["visit_id"] == v["visit_id"]]
+            if len(ds) != 1 or text[ds[0]["start"]:ds[0]["end"]] != want:
+                err(f"{doc}: {v['visit_id']} 날짜 span 오류")
+            for rx in v["prescriptions"]:
+                slices = [text[s["start"]:s["end"]] for s in r["spans"] if s["rx_id"] == rx["rx_id"]]
+                if not any(rx["drug"] in t for t in slices):
+                    err(f"{doc}: {rx['rx_id']}({rx['drug']}) span이 없거나 약 이름이 없음")
+                if rx["status"] == "stop" and not any(w in t for t in slices for w in STOP_WORDS):
+                    err(f"{doc}: {rx['rx_id']} 중단 표현(중단/처방하지 않았다)이 없음")
+    if errors:
+        raise ValueError("문서 검사 실패:\n" + "\n".join(errors))

@@ -15,6 +15,9 @@ paths:
   evaluation_dir: data/evaluation    # 평가 질문셋, 평가 결과 중간 산물
   results_dir: results               # 실험 결과 (리포트, 표, 그림 등)
   drug_list: configs/drug_list.csv   # 가상 환자 생성에 쓰는 약물 목록 (30종)
+  patients: data/gold/patients.jsonl            # 가상 환자 정답 JSON
+  records: data/synthetic/records.jsonl         # 렌더링된 문서 본문 (청킹·검색 입력, text만)
+  record_spans: data/gold/record_spans.jsonl    # 문서별 정답 위치 (spans/date_spans/sentences, 평가·경계 라벨 전용)
 
 # ===== 데이터 분할 =====
 split:

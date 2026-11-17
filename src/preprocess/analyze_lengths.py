@@ -25,7 +25,7 @@ def compute_prescription_span_lengths(patients: list[dict[str, Any]], offsets_by
 
     입력:
         patients: 환자 dict 리스트 (data/gold/)
-        offsets_by_patient: render_records.py가 만든 오프셋 매핑들
+        offsets_by_patient: data/gold/record_spans.jsonl의 spans (문서별, rx_id 하나에 span 여러 개 가능)
     출력: 각 처방(rx_id)의 (end - start) 길이를 모은 리스트
     """
     raise NotImplementedError  # TODO: offsets_by_patient 순회하며 길이 수집
