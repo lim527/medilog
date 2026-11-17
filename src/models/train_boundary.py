@@ -1,7 +1,7 @@
 """
 경계 분류 모델 학습 모듈 (A안).
 
-KLUE-RoBERTa(configs/default.yaml의 training.boundary_model)를 파인튜닝해서,
+KLUE-RoBERTa(configs/default.yaml의 boundary_model.backbone)를 파인튜닝해서,
 문서 내 각 토큰이 "청크 경계"인지 분류하는 모델을 학습한다. 학습된 체크포인트는
 src/chunking/learned_chunker.py에서 로드해서 사용한다.
 

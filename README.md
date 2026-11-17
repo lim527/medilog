@@ -34,7 +34,7 @@ medilog/
 │   └── evaluation/ 평가 질문셋, 평가 결과
 ├── src/
 │   ├── preprocess/ 정규화, 가상 환자/기록 생성, 검증, 질문 생성, 데이터 분할
-│   ├── chunking/   Fixed-size / Structure-aware / 규칙 기반 / 학습 기반 청킹
+│   ├── chunking/   Fixed-size / Structure-aware / 규칙 기반(rule_chunker.py, B안, 보류) / 학습 기반 청킹
 │   ├── models/     경계 분류 모델 학습 (A안)
 │   ├── retrieval/  임베딩, 검색, 답변 생성
 │   └── evaluation/ 검색/답변 평가, 오류 분석
@@ -54,4 +54,4 @@ medilog/
 | 역할1 | 데이터 생성 (가상 환자/진료 기록) | |
 | 역할2 | 질문·평가 데이터 생성 | |
 | 역할3 | 검색·기본 RAG | |
-| 역할4 | 규칙 기반 청킹 | |
+| 역할4 | R0 기준선 + 경계 라벨 생성 + ambiguous 비율 측정 + GPU 확인 | |

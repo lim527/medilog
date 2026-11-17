@@ -105,3 +105,27 @@ Fixed-size, Structure-aware, Simple Rule(R0), 규칙 기반(B안), 학습 기반
 | `generated_answer` | 생성된 답변 문자열 |
 | `answer_correct` | 생성된 답변이 정답과 일치하면 1, 아니면 0 (`is_answer_correct`) |
 | `mislink_error` | 처방 오연결 오류(다른 약/다른 날짜 값을 답함)면 1, 아니면 0 (`is_mislink_error`) |
+
+## 5. 경계 학습 샘플 (`data/interim/boundary_labels.json`, A안)
+
+`src/preprocess/make_boundary_labels.py`가 생성하는, 경계 분류 모델(`src/models/train_boundary.py`)
+학습용 인접 문장 쌍 샘플. `label`이 `ambiguous`인 샘플은 학습에 쓰지 않고
+`data/interim/boundary_labels_ambiguous.json`에 따로 저장한다.
+
+```json
+{
+  "sample_id": "P001-DOC001-S03-S04",
+  "patient_id": "P001",
+  "sentence_1": "암로디핀 5mg을 1일 1회 아침 식후로 복용한다.",
+  "sentence_2": "30일분을 처방하였다.",
+  "label": "0"
+}
+```
+
+필드 설명:
+- `sentence_1`, `sentence_2`: 문서에서 인접한 두 문장. 라벨 판단에는 정답 JSON(`data/gold/`)의
+  `rx_id`/`status`/`date` 등을 참고하지만, 그 값 자체는 문장 텍스트에 포함하지 않는다
+  (정답 누출 방지).
+- `label`: `"0"`(경계 아님, 같은 처방 설명 연속), `"1"`(경계, 다른 날짜 처방 또는 같은 날짜
+  다른 처방), `"ambiguous"`(공통 속성 설명 문장·이전 처방 참조·한 문장 다중 처방 - 학습 제외,
+  비율만 집계).
