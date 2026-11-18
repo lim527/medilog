@@ -37,7 +37,7 @@ chunking:
     - structure_aware   # structure_chunker.py
     - simple_rule       # simple_rule_chunker.py (R0)
     - rule_based        # rule_chunker.py (B안: R1 약+속성 / R2 날짜 연결 / R3 과거-현재 연결)
-    - learned            # learned_chunker.py (A안: KLUE-RoBERTa 경계 분류, 이번 주 결과 보고 결정)
+    - learned            # learned_chunker.py (A안: KLUE-RoBERTa 경계 분류)
 
 # ===== 검색/평가 설정 =====
 retrieval:

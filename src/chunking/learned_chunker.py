@@ -2,8 +2,7 @@
 학습 기반 청킹 (A안): KLUE-RoBERTa로 학습한 경계 분류 모델(models/train_boundary.py)을
 사용해 문서를 분할하는 방법.
 
-이번 주 규칙 기반(B안, rule_chunker.py) 결과를 보고 A안 도입 여부를 결정하기로 했으므로,
-현재는 뼈대만 만들어 둔다. 모델 체크포인트는 .gitignore에 의해 커밋되지 않는다.
+A안은 2026-11-18에 확정됐다 (docs/project_context.md 2장). 현재는 뼈대만 있다. 모델 체크포인트는 .gitignore에 의해 커밋되지 않는다.
 """
 
 from __future__ import annotations

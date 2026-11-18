@@ -1,11 +1,12 @@
 """
 경계 분류 모델 학습 모듈 (A안).
 
-KLUE-RoBERTa(configs/default.yaml의 training.boundary_model)를 파인튜닝해서,
-문서 내 각 토큰이 "청크 경계"인지 분류하는 모델을 학습한다. 학습된 체크포인트는
+KLUE-RoBERTa-base(configs/default.yaml의 training.boundary_model)를 파인튜닝해서,
+인접한 두 문장 사이가 청크 경계인지 이진 분류하는 모델을 학습한다
+(0 = 유지, 같은 청크 / 1 = 분리, 새 청크 시작). 학습된 체크포인트는
 src/chunking/learned_chunker.py에서 로드해서 사용한다.
 
-A안 도입 여부는 이번 주 B안(규칙 기반) 결과를 보고 결정하므로, 현재는 뼈대만 작성한다.
+A안은 2026-11-18에 확정됐다 (docs/project_context.md 2장). 현재는 뼈대만 있다.
 체크포인트(*.pt, *.bin, *.safetensors)는 .gitignore에 의해 커밋되지 않는다.
 """
 
