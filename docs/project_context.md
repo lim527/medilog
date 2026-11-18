@@ -32,7 +32,8 @@
     - 최종 평가에서는 제외하지 않고 "어려운 평가 집합"으로 따로 보고한다
     - 문장 경계 분류는 한 문장 안의 여러 처방을 나눌 수 없다는 한계가 있다. 파일럿에서 빈도와 오류율을 재고, 영향이 크면 구절 단위 분할을 검토한다 (처음부터 필수 범위는 아님)
 - Ablation (6.6절): 주변 문맥 제거 / 날짜 정보 제거 / 약물 정보 제거 / 임계값 조정 제거 → Boundary F1, 관계 완전성, 최종 답변 정확도 변화 분석
-- 라벨 재료: `data/gold/record_spans.jsonl`의 `sentences`(문장 위치, 방문, rx_ids, kind). 경계 라벨 생성 코드만 이 파일을 읽는다.
+- 라벨 재료: `data/gold/record_spans.jsonl`의 `sentences`(문장 위치, 방문, rx_ids, kind, flags). 경계 라벨 생성 코드만 이 파일을 읽는다.
+  - flags (`docs/schemas.md` 1장): `shared_attribute`(공통 속성), `multi_rx_sentence`(한 문장 다중 처방), `prior_reference`(이전 처방 참조 문장)
 
 ## 3. 비교 기준 (청킹 방법)
 

@@ -58,6 +58,18 @@ MediLog 프로젝트에서 공통으로 쓰는 JSON 스키마 3종을 정리한 
 - `previous_rx_id`는 R3 규칙(과거/현재 청크 연결)의 정답 필드이므로 청킹 코드가 직접 읽으면 안 된다.
 - `note` 필드는 현재 단계에서는 쓰지 않는다.
 
+### 정답 위치 flags (`data/gold/record_spans.jsonl`)
+
+`render_records.py`가 서술형 문서의 `spans`와 `sentences` 항목마다 `flags`(문자열 리스트)를 붙인다. 표형 문서와 날짜·진단 문장은 빈 리스트다.
+
+| flag | 의미 |
+| --- | --- |
+| `shared_attribute` | 두 처방을 묶고 횟수·복용 시점을 "두 약 모두 …"처럼 한 번만 말하는 템플릿의 문장 |
+| `multi_rx_sentence` | 한 문장에 두 처방이 함께 들어간 템플릿의 문장 |
+| `prior_reference` | 이전 처방만 따로 말하는 문장 (예: "이전에는 하루 세 번 복용하였다."). 템플릿 이름이 아니라 문장에 이전 처방 값만 있고 현재 처방 값이 없는지로 판별하므로 held_out 템플릿에도 똑같이 붙는다 |
+
+세 flag 모두 A안 경계 라벨의 `ambiguous` 대상이다 (5장).
+
 ## 1-1. 약물 목록 (`configs/drug_list.csv`)
 
 가상 환자 처방을 만들 때 쓰는 약 30종의 목록. 경로는 `configs/default.yaml`의 `paths.drug_list`.

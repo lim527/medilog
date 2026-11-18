@@ -170,6 +170,7 @@ def summarize(patients: list[dict[str, Any]], drugs: dict[str, dict]) -> str:
 
 STOP_WORDS = ("중단", "처방하지 않았다")  # 중단 처방의 근거 문장에 들어가야 하는 표현 (둘 중 하나)
 SENTENCE_KINDS = {"date", "diagnosis", "header", "prescription"}
+FLAGS = {"shared_attribute", "multi_rx_sentence", "prior_reference"}  # spans·sentences의 flags 값
 
 
 def validate_rendered(records: list[dict[str, Any]], patients: list[dict[str, Any]]) -> None:
@@ -198,6 +199,8 @@ def validate_rendered(records: list[dict[str, Any]], patients: list[dict[str, An
             err(f"{doc}: 문장이 겹치거나 순서가 어긋남")
         if any(s["kind"] not in SENTENCE_KINDS for s in sents):
             err(f"{doc}: 알 수 없는 문장 kind")
+        if any(set(s["flags"]) - FLAGS for s in sents + r["spans"]):
+            err(f"{doc}: 알 수 없는 flag")
         for s in r["spans"]:
             if not any(t["kind"] == "prescription" and s["rx_id"] in t["rx_ids"]
                        and t["start"] <= s["start"] and s["end"] <= t["end"] for t in sents):

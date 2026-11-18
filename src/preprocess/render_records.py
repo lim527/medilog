@@ -20,6 +20,7 @@ import argparse
 import json
 import random
 import re
+import string
 from collections import Counter
 from datetime import date
 from typing import Any
@@ -95,6 +96,10 @@ TEMPLATES = {
     ],
 }
 PAIR_VERB = {"new": "처방하였다", "maintain": "유지하였다"}
+# 문장 종류 판별용 필드. 이전 처방 값만 쓰고 현재 처방 값은 하나도 안 쓰는 문장 = prior_reference
+# (템플릿 이름이 아니라 문장에 들어간 필드로 판별하므로 held_out 템플릿에도 똑같이 붙는다)
+PRIOR_FIELDS = {"frm", "pdrug"}
+CURRENT_FIELDS = {"drug", "dose", "freq", "freq_n", "tm", "to", "cur_freq"}
 DOSE_ONLY_TAIL = "{cur_freq} 복용은 그대로 유지한다."  # 용량만 바뀐 경우 현재 횟수를 알려 주는 꼬리 문장
 
 
@@ -146,10 +151,10 @@ class _Doc:
         self.pos += len(text)
         return start, self.pos
 
-    def sentence(self, start: int, visit_id: str, rx_ids: list[str], kind: str) -> None:
+    def sentence(self, start: int, visit_id: str, rx_ids: list[str], kind: str, flags=()) -> None:
         """start부터 현재 위치까지를 문장(표형은 줄) 하나로 기록. kind: date/diagnosis/header/prescription"""
         self.sentences.append({"start": start, "end": self.pos, "visit_id": visit_id,
-                               "rx_ids": rx_ids, "kind": kind})
+                               "rx_ids": rx_ids, "kind": kind, "flags": list(flags)})
 
     def date(self, visit_id: str, text: str) -> None:
         start, end = self.add(text)
@@ -268,11 +273,13 @@ def _emit(doc: _Doc, rxs: list[dict], visit_id: str, tid: str, sents: list[str],
     """문장을 하나씩 붙이면서 문장마다 묶인 모든 처방의 span과 문장 위치를 기록."""
     rx_ids = [rx["rx_id"] for rx in rxs]
     for s in sents:
+        names = {n for _, n, _, _ in string.Formatter().parse(s) if n}
+        fl = flags + (["prior_reference"] if names & PRIOR_FIELDS and not names & CURRENT_FIELDS else [])
         doc.add(" ")
         start, end = doc.add(_josa(s.format(**fields)))
-        doc.sentence(start, visit_id, rx_ids, "prescription")
+        doc.sentence(start, visit_id, rx_ids, "prescription", fl)
         for rid in rx_ids:
-            doc.span(rid, visit_id, start, end, tid, list(flags), list(used))
+            doc.span(rid, visit_id, start, end, tid, list(fl), list(used))
 
 
 def render_narrative(patient: dict, drugs: dict[str, dict], rx_by_id: dict[str, dict],
@@ -357,7 +364,10 @@ def summarize(records: list[dict]) -> str:
     lines.append("template_id별 사용 횟수:")
     lines += [f"  - {t}: {tc[t]}" for t in sorted(tc)]
     narr = [r for r in records if r["format"] == "narrative"]
-    rx_flags = {(r["document_id"], s["rx_id"]): tuple(s["flags"]) for r in narr for s in r["spans"]}
+    rx_flags = {}  # 처방 하나의 여러 문장 span flags를 합친다 (문장마다 다를 수 있음)
+    for r in narr:
+        for s in r["spans"]:
+            rx_flags.setdefault((r["document_id"], s["rx_id"]), set()).update(s["flags"])
     fc = Counter(f for flags in rx_flags.values() for f in flags)
     lines.append("flags별 개수 (처방 기준): " + (", ".join(f"{f}={fc[f]}" for f in sorted(fc)) or "없음"))
     hard = sum(1 for f in rx_flags.values() if f)
