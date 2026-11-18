@@ -68,7 +68,7 @@ MediLog 프로젝트에서 공통으로 쓰는 JSON 스키마 3종을 정리한 
 | `multi_rx_sentence` | 한 문장에 두 처방이 함께 들어간 템플릿의 문장 |
 | `prior_reference` | 이전 처방만 따로 말하는 문장 (예: "이전에는 하루 세 번 복용하였다."). 템플릿 이름이 아니라 문장에 이전 처방 값만 있고 현재 처방 값이 없는지로 판별하므로 held_out 템플릿에도 똑같이 붙는다. 이전 값과 현재 값을 한 문장에 함께 쓴 문장(예: "20mg에서 40mg으로 증량하였다")은 일반 처방 문장으로 보고 붙이지 않는다 |
 
-`shared_attribute`, `multi_rx_sentence`가 걸린 경계는 A안 경계 라벨에서 `ambiguous`다. `prior_reference`는 앞 문장과 같은 처방이면 `0`, 다른 처방이면 `ambiguous`다 (판단 순서는 5장).
+flags는 A안 경계 라벨을 직접 정하지 않는다. 라벨은 `rx_ids` 집합 비교로 정하고, `prior_reference`만 앞 문장과 처방이 다를 때 `ambiguous`로 만든다 (판단 순서는 5장). flags는 질문 hard 표시·오류 분석에 쓴다.
 
 flags는 문장 단위로 붙는다. 같은 처방이라도 문장마다 flags가 다를 수 있으므로 (예: `dose_change_3`은 첫 문장 `[]`, 둘째 문장 `["prior_reference"]`) 처방 단위로 볼 때는 그 처방의 모든 span flags를 합친다.
 
@@ -189,15 +189,13 @@ ambiguous 샘플은 최종 평가에서 빼지 않고 "어려운 평가 집합"�
 - `label`: `"0"`(경계 아님), `"1"`(경계), `"ambiguous"` 중 하나. 아래 판단 순서로 정한다.
 
 경계 라벨 판단 순서 (팀 동의, `docs/project_context.md` 7장·`make_boundary_labels.py`와 같은 내용):
-`record_spans.jsonl`의 `sentences`에서 이웃한 두 문장(앞 A, 뒤 B)을 비교하고, 위에서부터 처음 맞는 규칙을 쓴다.
+`record_spans.jsonl`의 `sentences`에서 이웃한 두 문장(앞 A, 뒤 B)을 비교하고, 위에서부터 처음 맞는 규칙 하나만 적용한다.
 
-1. B가 새 방문의 날짜 문장 → `1`
-2. 같은 방문의 머리말(날짜·진단) 사이, 그리고 머리말과 그 방문의 첫 처방 문장 사이 → `0` (날짜가 처방과 떨어지지 않게. 표형의 `처방:` 줄도 머리말로 본다)
-3. A나 B가 한 문장 다중 처방(`multi_rx_sentence`)이거나 공통 속성 문장(`shared_attribute`)인 경계 → `ambiguous`
-4. A와 B의 `rx_ids`가 같음 → `0` (B가 `prior_reference`여도 `0`: 변경 이력 관계를 보존하기 위해)
-5. B가 `prior_reference`인데 A와 다른 처방을 가리킴 → `ambiguous` (현재 데이터에는 없음)
-6. 그 밖에 다른 처방 → `1`
+1. 진료일이 바뀌는 곳(B가 새 방문의 날짜 문장) → `1`
+2. 같은 진료일 안에서 처방 목록(`rx_ids`)이 빈 문장(날짜·진단·표형 `처방:` 줄)이 걸린 경계 → `0`. 빈 문장은 집합 비교에 넣지 않는다
+3. B가 `prior_reference`이고 A와 `rx_ids`가 다름 → `ambiguous` (반드시 4번보다 먼저 확인: 집합 비교가 먼저 "안 겹침 → 1"로 끝내 버리지 않게)
+4. A와 B의 `rx_ids`를 집합으로 비교: 같으면 `0` / 하나도 안 겹치면 `1` / 일부만 겹치면 `ambiguous`
 
-- `prior_reference` flag는 라벨과 별개로 그대로 유지한다 (질문 hard 표시·오류 분석용).
+- flags(`shared_attribute`, `multi_rx_sentence`, `prior_reference`)는 라벨 판단과 별개로 그대로 유지한다 (질문 hard 표시·오류 분석용). 다중 처방·공통 속성 문장도 위 집합 비교로 판단한다.
 - `ambiguous`는 이진 분류 학습에서 제외하고, 최종 평가에서는 빼지 않고 "어려운 평가 집합"으로 따로 보고한다.
 - 같은 방문의 두 번째 이후 청크에는 날짜 문장이 없다. 날짜 연결은 A2(날짜·약물 정보 추가)나 청크 메타데이터 머리말에서 다룬다.

@@ -374,7 +374,7 @@ def summarize(records: list[dict]) -> str:
     lines.append("flags별 개수 (처방 기준): " + (", ".join(f"{f}={fc[f]}" for f in sorted(fc)) or "없음"))
     hard = sum(1 for f in rx_flags.values() if f & PAIR_FLAGS)  # 두 처방 묶음에 들어간 처방 비율 (묶음 하나 = 처방 2개, HARD_RATE와 직접 비교 불가)
     ratio = hard / len(rx_flags) if rx_flags else 0.0
-    lines.append(f"서술형 처방 중 어려운 사례 비율: {hard}/{len(rx_flags)} = {ratio:.1%}")
+    lines.append(f"서술형 처방 중 두 처방 묶음 비율: {hard}/{len(rx_flags)} = {ratio:.1%}")
     held = [t for ts in TEMPLATES.values() for t, _, h in ts if h]
     lines.append(f"held_out 템플릿(미사용): {', '.join(held)}")
     return "\n".join(lines)
