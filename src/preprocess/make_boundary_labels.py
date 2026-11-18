@@ -5,22 +5,24 @@ data/synthetic/records.jsonl의 문서(text)를 문장 단위로 분리하고, �
 "두 문장 사이가 청크 경계인지(label=1) 아닌지(label=0)"를 라벨링해서
 src/models/train_boundary.py의 학습 입력으로 쓸 데이터를 만든다.
 
-라벨은 data/gold/record_spans.jsonl의 sentences(문장 위치, visit_id, rx_ids, kind)를 보고 결정하지만,
+라벨은 data/gold/record_spans.jsonl의 sentences(문장 위치, visit_id, rx_ids, kind, flags)를 보고 결정하지만,
 학습 입력으로 쓰이는 sentence_1/sentence_2 문장 자체에는 정답 JSON 값을 넣지 않는다
 (정답을 입력에 섞으면 학습이 아니라 정답 누출이 되기 때문 - CLAUDE.md 규칙 확장).
 
-라벨 규칙:
-    0           같은 처방(rx_id)에 대한 연속 설명 문장 쌍
-    1           서로 다른 날짜(진료일)의 처방에 걸친 문장 쌍
-    1           같은 날짜지만 서로 다른 처방에 걸친 문장 쌍
-    ambiguous   공통 속성을 설명하는 문장(예: 진단명처럼 여러 처방에 걸치는 문장),
-                이전 처방을 참조하는 문장, 한 문장에 여러 처방이 섞여 있는 경우
-                -> 이진 분류 학습에서는 제외하고 별도로 저장한다. 최종 평가에서는 빼지 않고
-                   "어려운 평가 집합"으로 따로 보고한다.
+라벨 규칙 (팀 동의, docs/project_context.md 7장·docs/schemas.md 5장과 같은 내용):
+    record_spans.jsonl의 sentences에서 이웃한 두 문장(앞 A, 뒤 B)을 비교하고, 위에서부터 처음 맞는 규칙 하나만 적용한다.
+    1. 진료일이 바뀌는 곳(B가 새 방문의 날짜 문장) → 1
+    2. 같은 진료일 안에서 처방 목록(rx_ids)이 빈 문장(날짜·진단·표형 "처방:" 줄)이 걸린 경계 → 0. 빈 문장은 집합 비교에 넣지 않는다
+    3. B가 prior_reference이고 A와 rx_ids가 다름 → ambiguous (반드시 4번보다 먼저 확인: 집합 비교가 먼저 "안 겹침 → 1"로 끝내 버리지 않게)
+    4. A와 B의 rx_ids를 집합으로 비교: 같으면 0 / 하나도 안 겹치면 1 / 일부만 겹치면 ambiguous
+    - flags(shared_attribute, multi_rx_sentence, prior_reference)는 라벨 판단과 별개로 그대로 유지한다 (질문 hard 표시·오류 분석용). 다중 처방·공통 속성 문장도 위 집합 비교로 판단한다.
+    - ambiguous는 이진 분류 학습에서 제외하고, 최종 평가에서는 빼지 않고 "어려운 평가 집합"으로 따로 보고한다.
+    - 같은 방문의 두 번째 이후 청크에는 날짜 문장이 없다. 날짜 연결은 A2(날짜·약물 정보 추가)나 청크 메타데이터 머리말에서 다룬다.
 
 A안은 2026-11-18에 확정됐다 (docs/project_context.md 2장). compute_ambiguous_ratio()는
-파일럿에서 ambiguous 빈도를 재는 데 쓴다. 한 문장 다중 처방의 빈도·오류율이 크면
-구절 단위 분할을 검토한다.
+파일럿에서 ambiguous 빈도를 재는 데 쓴다. 한 문장 다중 처방은 위 규칙에서 ambiguous가 되지 않으므로
+그 빈도는 이 비율이 아니라 record_spans.jsonl sentences의 multi_rx_sentence flag로 센다.
+다중 처방 문장의 빈도·오류율이 크면 구절 단위 분할을 검토한다.
 """
 
 from __future__ import annotations
@@ -45,27 +47,27 @@ def split_sentences(document_text: str) -> list[tuple[str, int, int]]:
     raise NotImplementedError  # TODO: kiwipiepy.Kiwi().split_into_sents() + 날짜/용량 예외 처리
 
 
-def label_sentence_pair(sent1_info: dict[str, Any], sent2_info: dict[str, Any], patient: dict[str, Any]) -> str:
+def label_sentence_pair(sent1_info: dict[str, Any], sent2_info: dict[str, Any]) -> str:
     """인접 문장 쌍에 대해 경계 라벨을 결정.
 
+    정답 JSON(data/gold/patients.jsonl)은 쓰지 않고 data/gold/record_spans.jsonl의 sentences만 쓴다.
+
     입력:
-        sent1_info, sent2_info: 문장별 메타데이터
-            (문장이 어느 rx_id/visit_id/date에 속하는지, 공통 속성 설명 문장인지,
-             이전 처방을 참조하는 문장인지, 한 문장에 여러 처방이 섞여 있는지 등.
-             data/gold/record_spans.jsonl의 sentences에 있는 rx_ids, kind로 판단)
-        patient: data/gold/의 환자 dict (라벨 판단 근거로만 사용, 문장 내용에는 포함 안 함)
-    출력: "0", "1", "ambiguous" 중 하나 (문서 상단의 라벨 규칙 참조)
+        sent1_info, sent2_info: record_spans.jsonl의 sentences 항목 (앞 문장, 뒤 문장)
+            visit_id, kind, rx_ids, flags를 본다.
+    출력: "0", "1", "ambiguous" 중 하나 (문서 상단의 라벨 규칙 1~4번을 순서대로 적용)
     """
-    raise NotImplementedError  # TODO: 같은 rx_id/날짜 여부, 공통 속성/참조/다중 처방 여부 판별
+    raise NotImplementedError  # TODO: 문서 상단 라벨 규칙 1~4번 순서대로 판별
 
 
-def build_sentence_pairs(document_text: str, document_id: str, patient_id: str, patient: dict[str, Any]) -> list[dict[str, Any]]:
+def build_sentence_pairs(document_text: str, document_id: str, patient_id: str,
+                         sentences: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """문서 하나에서 인접 문장 쌍 샘플들을 생성.
 
     입력:
         document_text: 렌더링된 문서 전체 텍스트
         document_id, patient_id: 식별자
-        patient: data/gold/의 환자 dict (라벨 판단에만 사용)
+        sentences: 이 문서의 record_spans.jsonl sentences (라벨 판단에만 사용, 정답 JSON은 쓰지 않음)
     출력:
         docs/schemas.md "경계 학습 샘플" 스키마를 따르는 dict 리스트
         ({"sample_id", "patient_id", "sentence_1", "sentence_2", "label"})
@@ -86,7 +88,9 @@ def save_boundary_samples(samples: list[dict[str, Any]], out_dir: str) -> None:
 
 
 def compute_ambiguous_ratio(samples: list[dict[str, Any]]) -> float:
-    """전체 샘플 중 ambiguous 라벨 비율을 계산 (파일럿 빈도·오류율 측정, 구절 단위 분할 검토용).
+    """전체 샘플 중 ambiguous 라벨 비율을 계산 (파일럿 ambiguous 빈도 측정용).
+
+    한 문장 다중 처방의 빈도는 이 비율로 잴 수 없다 (multi_rx_sentence flag로 센다).
 
     입력: samples (build_sentence_pairs 결과, label 0/1/ambiguous 섞여 있음)
     출력: ambiguous 샘플 수 / 전체 샘플 수 (0.0 ~ 1.0)

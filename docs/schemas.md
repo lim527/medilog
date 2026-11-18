@@ -58,6 +58,20 @@ MediLog 프로젝트에서 공통으로 쓰는 JSON 스키마 3종을 정리한 
 - `previous_rx_id`는 R3 규칙(과거/현재 청크 연결)의 정답 필드이므로 청킹 코드가 직접 읽으면 안 된다.
 - `note` 필드는 현재 단계에서는 쓰지 않는다.
 
+### 정답 위치 flags (`data/gold/record_spans.jsonl`)
+
+`render_records.py`가 서술형 문서의 `spans`와 `sentences` 항목마다 `flags`(문자열 리스트)를 붙인다. 표형 문서와 날짜·진단 문장은 빈 리스트다.
+
+| flag | 의미 |
+| --- | --- |
+| `shared_attribute` | 두 처방을 묶고 횟수·복용 시점을 "두 약 모두 …"처럼 한 번만 말하는 템플릿의 문장 |
+| `multi_rx_sentence` | 한 문장에 두 처방이 함께 들어간 템플릿의 문장 |
+| `prior_reference` | 이전 처방만 따로 말하는 문장 (예: "이전에는 하루 세 번 복용하였다."). 템플릿 이름이 아니라 문장에 이전 처방 값만 있고 현재 처방 값이 없는지로 판별하므로 held_out 템플릿에도 똑같이 붙는다. 이전 값과 현재 값을 한 문장에 함께 쓴 문장(예: "20mg에서 40mg으로 증량하였다")은 일반 처방 문장으로 보고 붙이지 않는다 |
+
+flags는 A안 경계 라벨을 직접 정하지 않는다. 라벨은 `rx_ids` 집합 비교로 정하고, `prior_reference`만 앞 문장과 처방이 다를 때 `ambiguous`로 만든다 (판단 순서는 5장). flags는 질문 hard 표시·오류 분석에 쓴다.
+
+flags는 문장 단위로 붙는다. 같은 처방이라도 문장마다 flags가 다를 수 있으므로 (예: `dose_change_3`은 첫 문장 `[]`, 둘째 문장 `["prior_reference"]`) 처방 단위로 볼 때는 그 처방의 모든 span flags를 합친다.
+
 ## 1-1. 약물 목록 (`configs/drug_list.csv`)
 
 가상 환자 처방을 만들 때 쓰는 약 30종의 목록. 경로는 `configs/default.yaml`의 `paths.drug_list`.
@@ -170,8 +184,19 @@ ambiguous 샘플은 최종 평가에서 빼지 않고 "어려운 평가 집합"�
 
 필드 설명:
 - `sentence_1`, `sentence_2`: 문서(`data/synthetic/records.jsonl`의 `text`)에서 인접한 두 문장.
-  라벨 판단에는 `data/gold/record_spans.jsonl`의 `sentences`(`rx_ids`, `kind`)를 사용하지만,
+  라벨 판단에는 `data/gold/record_spans.jsonl`의 `sentences`(`rx_ids`, `kind`, `flags`)를 사용하지만,
   그 값 자체는 문장 텍스트에 포함하지 않는다 (정답 누출 방지).
-- `label`: `"0"`(경계 아님, 같은 처방 설명 연속), `"1"`(경계, 다른 날짜 처방 또는 같은 날짜
-  다른 처방), `"ambiguous"`(공통 속성 설명 문장·이전 처방 참조·한 문장 다중 처방 - 이진 분류
-  학습에서 제외, 최종 평가에서는 "어려운 평가 집합"으로 따로 보고).
+- `label`: `"0"`(경계 아님), `"1"`(경계), `"ambiguous"` 중 하나. 아래 판단 순서로 정한다.
+
+경계 라벨 판단 순서 (팀 동의, `docs/project_context.md` 7장·`make_boundary_labels.py`와 같은 내용):
+`record_spans.jsonl`의 `sentences`에서 이웃한 두 문장(앞 A, 뒤 B)을 비교하고, 위에서부터 처음 맞는 규칙 하나만 적용한다.
+
+1. 진료일이 바뀌는 곳(B가 새 방문의 날짜 문장) → `1`
+2. 같은 진료일 안에서 처방 목록(`rx_ids`)이 빈 문장(날짜·진단·표형 `처방:` 줄)이 걸린 경계 → `0`. 빈 문장은 집합 비교에 넣지 않는다
+3. B가 `prior_reference`이고 A와 `rx_ids`가 다름 → `ambiguous` (반드시 4번보다 먼저 확인: 집합 비교가 먼저 "안 겹침 → 1"로 끝내 버리지 않게)
+4. A와 B의 `rx_ids`를 집합으로 비교: 같으면 `0` / 하나도 안 겹치면 `1` / 일부만 겹치면 `ambiguous`
+
+- flags(`shared_attribute`, `multi_rx_sentence`, `prior_reference`)는 라벨 판단과 별개로 그대로 유지한다 (질문 hard 표시·오류 분석용). 다중 처방·공통 속성 문장도 위 집합 비교로 판단한다.
+- `ambiguous`는 이진 분류 학습에서 제외하고, 최종 평가에서는 빼지 않고 "어려운 평가 집합"으로 따로 보고한다.
+- 같은 방문의 두 번째 이후 청크에는 날짜 문장이 없다. 날짜 연결은 A2(날짜·약물 정보 추가)나 청크 메타데이터 머리말에서 다룬다.
+- 현재 데이터는 위 규칙으로 ambiguous가 0개다. 어려운 평가셋은 경계 라벨이 아니라 질문의 hard 표시(근거 span에 flags가 있는 질문)로 구성한다. 진짜 애매한 경계는 필요하면 2주차에 held_out 템플릿으로 추가 검토.
