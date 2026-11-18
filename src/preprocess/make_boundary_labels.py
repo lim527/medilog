@@ -9,17 +9,17 @@ src/models/train_boundary.py의 학습 입력으로 쓸 데이터를 만든다.
 학습 입력으로 쓰이는 sentence_1/sentence_2 문장 자체에는 정답 JSON 값을 넣지 않는다
 (정답을 입력에 섞으면 학습이 아니라 정답 누출이 되기 때문 - CLAUDE.md 규칙 확장).
 
-라벨 규칙:
-    0           같은 처방(rx_id)에 대한 연속 설명 문장 쌍
-    1           서로 다른 날짜(진료일)의 처방에 걸친 문장 쌍
-    1           같은 날짜지만 서로 다른 처방에 걸친 문장 쌍
-    ambiguous   sentences의 flags로 판단: 공통 속성 문장(shared_attribute, 예: "두 약 모두 1일 1회 복용한다."),
-                이전 처방을 참조하는 문장(prior_reference), 한 문장에 여러 처방이 섞여 있는 경우(multi_rx_sentence).
-                날짜·진단 문장은 flags가 비어 있으므로 이 대상이 아니다.
-                규칙이 겹치면 ambiguous 우선: 한 처방의 두 문장이라도 뒤 문장에 prior_reference flag가
-                있으면 그 경계는 0이 아니라 ambiguous (서진님 확인 후 확정)
-                -> 이진 분류 학습에서는 제외하고 별도로 저장한다. 최종 평가에서는 빼지 않고
-                   "어려운 평가 집합"으로 따로 보고한다.
+라벨 규칙 (팀 동의, docs/project_context.md 7장·docs/schemas.md 5장과 같은 내용):
+    record_spans.jsonl의 sentences에서 이웃한 두 문장(앞 A, 뒤 B)을 비교하고, 위에서부터 처음 맞는 규칙을 쓴다.
+    1. B가 새 방문의 날짜 문장 → 1
+    2. 같은 방문의 머리말(날짜·진단) 사이, 그리고 머리말과 그 방문의 첫 처방 문장 사이 → 0 (날짜가 처방과 떨어지지 않게. 표형의 "처방:" 줄도 머리말로 본다)
+    3. A나 B가 한 문장 다중 처방(multi_rx_sentence)이거나 공통 속성 문장(shared_attribute)인 경계 → ambiguous
+    4. A와 B의 rx_ids가 같음 → 0 (B가 prior_reference여도 0: 변경 이력 관계를 보존하기 위해)
+    5. B가 prior_reference인데 A와 다른 처방을 가리킴 → ambiguous (현재 데이터에는 없음)
+    6. 그 밖에 다른 처방 → 1
+    - prior_reference flag는 라벨과 별개로 그대로 유지한다 (질문 hard 표시·오류 분석용).
+    - ambiguous는 이진 분류 학습에서 제외하고, 최종 평가에서는 빼지 않고 "어려운 평가 집합"으로 따로 보고한다.
+    - 같은 방문의 두 번째 이후 청크에는 날짜 문장이 없다. 날짜 연결은 A2(날짜·약물 정보 추가)나 청크 메타데이터 머리말에서 다룬다.
 
 A안은 2026-11-18에 확정됐다 (docs/project_context.md 2장). compute_ambiguous_ratio()는
 파일럿에서 ambiguous 빈도를 재는 데 쓴다. 한 문장 다중 처방의 빈도·오류율이 크면
