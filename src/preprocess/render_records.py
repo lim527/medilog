@@ -372,7 +372,7 @@ def summarize(records: list[dict]) -> str:
             rx_flags.setdefault((r["document_id"], s["rx_id"]), set()).update(s["flags"])
     fc = Counter(f for flags in rx_flags.values() for f in flags)
     lines.append("flags별 개수 (처방 기준): " + (", ".join(f"{f}={fc[f]}" for f in sorted(fc)) or "없음"))
-    hard = sum(1 for f in rx_flags.values() if f & PAIR_FLAGS)  # 어려운 사례 = 두 처방 묶음 (HARD_RATE와 같은 정의)
+    hard = sum(1 for f in rx_flags.values() if f & PAIR_FLAGS)  # 두 처방 묶음에 들어간 처방 비율 (묶음 하나 = 처방 2개, HARD_RATE와 직접 비교 불가)
     ratio = hard / len(rx_flags) if rx_flags else 0.0
     lines.append(f"서술형 처방 중 어려운 사례 비율: {hard}/{len(rx_flags)} = {ratio:.1%}")
     held = [t for ts in TEMPLATES.values() for t, _, h in ts if h]
