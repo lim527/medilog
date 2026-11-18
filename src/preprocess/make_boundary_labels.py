@@ -20,8 +20,9 @@ src/models/train_boundary.py의 학습 입력으로 쓸 데이터를 만든다.
     - 같은 방문의 두 번째 이후 청크에는 날짜 문장이 없다. 날짜 연결은 A2(날짜·약물 정보 추가)나 청크 메타데이터 머리말에서 다룬다.
 
 A안은 2026-11-18에 확정됐다 (docs/project_context.md 2장). compute_ambiguous_ratio()는
-파일럿에서 ambiguous 빈도를 재는 데 쓴다. 한 문장 다중 처방의 빈도·오류율이 크면
-구절 단위 분할을 검토한다.
+파일럿에서 ambiguous 빈도를 재는 데 쓴다. 한 문장 다중 처방은 위 규칙에서 ambiguous가 되지 않으므로
+그 빈도는 이 비율이 아니라 record_spans.jsonl sentences의 multi_rx_sentence flag로 센다.
+다중 처방 문장의 빈도·오류율이 크면 구절 단위 분할을 검토한다.
 """
 
 from __future__ import annotations
@@ -87,7 +88,9 @@ def save_boundary_samples(samples: list[dict[str, Any]], out_dir: str) -> None:
 
 
 def compute_ambiguous_ratio(samples: list[dict[str, Any]]) -> float:
-    """전체 샘플 중 ambiguous 라벨 비율을 계산 (파일럿 빈도·오류율 측정, 구절 단위 분할 검토용).
+    """전체 샘플 중 ambiguous 라벨 비율을 계산 (파일럿 ambiguous 빈도 측정용).
+
+    한 문장 다중 처방의 빈도는 이 비율로 잴 수 없다 (multi_rx_sentence flag로 센다).
 
     입력: samples (build_sentence_pairs 결과, label 0/1/ambiguous 섞여 있음)
     출력: ambiguous 샘플 수 / 전체 샘플 수 (0.0 ~ 1.0)
