@@ -2,6 +2,8 @@
 
 의료 처방 기록 RAG에서 약물명·용량·복용 횟수·진료 날짜의 관계가 끊기지 않게 청킹하는 방법을 연구하는 팀 프로젝트.
 
+> 이 데이터는 임상적 타당성을 검증하지 않은 연구용 가상 데이터다. 실제 진료·복약 판단에 사용하지 않는다.
+
 ## 설치
 
 ```bash
@@ -19,6 +21,31 @@ pip install -r requirements.txt
 - `data/raw/71762` — 질문 말투 참고용
 - `data/raw/71875` — 서술형 QA
 
+## 데이터 파이프라인
+
+가상 환자 데이터는 아래 순서로 만든다. 경로와 시드(42)는 모두 `configs/default.yaml`에서 읽는다.
+
+```
+configs/drug_list.csv → generate_patients.py → render_records.py → validate_records.py
+```
+
+| 단계 | 실행 명령 | 출력 |
+| --- | --- | --- |
+| 1. 약물 목록 | (직접 편집) | `configs/drug_list.csv` |
+| 2. 가상 환자 생성 | `python -m src.preprocess.generate_patients --n 30` | `data/gold/patients.jsonl` |
+| 3. 문서 변환 | `python -m src.preprocess.render_records` | `data/synthetic/records.jsonl`, `data/gold/record_spans.jsonl` |
+| 4. 검사 | 2·3단계 실행 중 자동 호출 (`validate_patients`, `validate_rendered`) | 실패 시 오류 목록과 함께 중단 |
+
+- `render_records`에 `--show-spans P001`을 붙이면 그 환자 문서의 처방 근거를 `[[ ]]`로 감싸서 보여 준다.
+- 같은 입력으로 다시 실행하면 출력 파일이 완전히 같다 (시드 고정).
+
+| 파일 | 내용 | 읽어도 되는 코드 |
+| --- | --- | --- |
+| `data/gold/patients.jsonl` | 정답 JSON (환자·방문·처방, `previous_rx_id` 포함) | 평가, 경계 라벨 생성 |
+| `data/synthetic/records.jsonl` | 청킹 입력. 문서 본문만 (`document_id`, `patient_id`, `format`, `text`) | 모두 (청킹·임베딩·검색은 이것만) |
+| `data/gold/record_spans.jsonl` | 정답 위치: 처방 근거 `spans`, 날짜 `date_spans`, 문장 기록 `sentences` | 평가, 경계 라벨 생성 |
+| `docs/sample_patients.md` | 샘플 5명(P001~P005)의 처방 표와 문서 원문 | 사람이 읽는 용도 |
+
 ## 폴더 구조
 
 ```
@@ -34,7 +61,7 @@ medilog/
 │   └── evaluation/ 평가 질문셋, 평가 결과
 ├── src/
 │   ├── preprocess/ 정규화, 가상 환자/기록 생성, 검증, 질문 생성, 데이터 분할
-│   ├── chunking/   Fixed-size / Structure-aware / 규칙 기반(rule_chunker.py, B안, 보류) / 학습 기반 청킹
+│   ├── chunking/   Fixed-size / Structure-aware / 규칙 기반(rule_chunker.py, B안) / 학습 기반 청킹
 │   ├── models/     경계 분류 모델 학습 (A안)
 │   ├── retrieval/  임베딩, 검색, 답변 생성
 │   └── evaluation/ 검색/답변 평가, 오류 분석
@@ -54,4 +81,4 @@ medilog/
 | 역할1 | 데이터 생성 (가상 환자/진료 기록) | |
 | 역할2 | 질문·평가 데이터 생성 | |
 | 역할3 | 검색·기본 RAG | |
-| 역할4 | R0 기준선 + 경계 라벨 생성 + ambiguous 비율 측정 + GPU 확인 | |
+| 역할4 | R0 기준선 + A안 경계 라벨 생성(record_spans.jsonl의 sentences 사용) + ambiguous 비율 측정 + GPU 확인 | |

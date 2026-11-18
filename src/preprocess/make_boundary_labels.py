@@ -1,11 +1,11 @@
 """
 경계 분류 학습용 라벨 생성 모듈 (A안: KLUE-RoBERTa 경계 분류).
 
-data/synthetic/의 렌더링된 문서를 문장 단위로 분리하고, 인접한 문장 쌍마다
+data/synthetic/records.jsonl의 문서(text)를 문장 단위로 분리하고, 인접한 문장 쌍마다
 "두 문장 사이가 청크 경계인지(label=1) 아닌지(label=0)"를 라벨링해서
 src/models/train_boundary.py의 학습 입력으로 쓸 데이터를 만든다.
 
-라벨은 data/gold/ 정답 JSON(status, rx_id, date 등)을 참고해서 결정해도 되지만,
+라벨은 data/gold/record_spans.jsonl의 sentences(문장 위치, visit_id, rx_ids, kind)를 보고 결정하지만,
 학습 입력으로 쓰이는 sentence_1/sentence_2 문장 자체에는 정답 JSON 값을 넣지 않는다
 (정답을 입력에 섞으면 학습이 아니라 정답 누출이 되기 때문 - CLAUDE.md 규칙 확장).
 
@@ -15,11 +15,12 @@ src/models/train_boundary.py의 학습 입력으로 쓸 데이터를 만든다.
     1           같은 날짜지만 서로 다른 처방에 걸친 문장 쌍
     ambiguous   공통 속성을 설명하는 문장(예: 진단명처럼 여러 처방에 걸치는 문장),
                 이전 처방을 참조하는 문장, 한 문장에 여러 처방이 섞여 있는 경우
-                -> 학습에는 쓰지 않고 별도로 저장해서 비율만 집계 (일요일 A안/B안 결정용)
+                -> 이진 분류 학습에서는 제외하고 별도로 저장한다. 최종 평가에서는 빼지 않고
+                   "어려운 평가 집합"으로 따로 보고한다.
 
-이번 주는 A안을 잠정 방향으로 보고 있으나, 일요일에 B안(rule_chunker.py)과 비교해
-최종 결정한다. ambiguous 비율이 너무 높으면 A안 라벨링 자체가 어렵다는 신호이므로
-compute_ambiguous_ratio()의 결과를 그 판단 근거로 쓴다.
+A안은 2026-11-18에 확정됐다 (docs/project_context.md 2장). compute_ambiguous_ratio()는
+파일럿에서 ambiguous 빈도를 재는 데 쓴다. 한 문장 다중 처방의 빈도·오류율이 크면
+구절 단위 분할을 검토한다.
 """
 
 from __future__ import annotations
@@ -37,6 +38,9 @@ def split_sentences(document_text: str) -> list[tuple[str, int, int]]:
     날짜/용량/횟수 표현 안의 마침표·숫자 경계에서 잘못 끊어낼 수 있다.
     TODO: 날짜(YYYY-MM-DD), 단위(mg, ml 등), 횟수 표현 패턴은 분리 대상에서
     제외하는 예외 처리를 추가해야 한다 (normalize.py의 정규화된 형식을 기준으로 판단).
+
+    이 함수는 경계 라벨 생성과 추론(learned_chunker.py)이 같은 문장 분리를 쓰도록
+    공용 함수로 옮길 예정이다 (gold 문장 경계와의 일치율도 그때 측정).
     """
     raise NotImplementedError  # TODO: kiwipiepy.Kiwi().split_into_sents() + 날짜/용량 예외 처리
 
@@ -48,7 +52,7 @@ def label_sentence_pair(sent1_info: dict[str, Any], sent2_info: dict[str, Any], 
         sent1_info, sent2_info: 문장별 메타데이터
             (문장이 어느 rx_id/visit_id/date에 속하는지, 공통 속성 설명 문장인지,
              이전 처방을 참조하는 문장인지, 한 문장에 여러 처방이 섞여 있는지 등.
-             data/gold/ 정답 JSON과 render_records.py의 오프셋 매핑을 대조해서 판단)
+             data/gold/record_spans.jsonl의 sentences에 있는 rx_ids, kind로 판단)
         patient: data/gold/의 환자 dict (라벨 판단 근거로만 사용, 문장 내용에는 포함 안 함)
     출력: "0", "1", "ambiguous" 중 하나 (문서 상단의 라벨 규칙 참조)
     """
@@ -75,14 +79,14 @@ def save_boundary_samples(samples: list[dict[str, Any]], out_dir: str) -> None:
 
     입력: samples (build_sentence_pairs 결과, label에 "ambiguous" 포함 가능), out_dir
     출력: 없음
-        - label이 "0" 또는 "1"인 샘플 -> {out_dir}/boundary_labels.json (학습 입력)
-        - label이 "ambiguous"인 샘플 -> {out_dir}/boundary_labels_ambiguous.json (집계용)
+        - label이 "0" 또는 "1"인 샘플 -> {out_dir}/boundary_labels.jsonl (학습 입력)
+        - label이 "ambiguous"인 샘플 -> {out_dir}/boundary_labels_ambiguous.jsonl (어려운 평가 집합)
     """
     raise NotImplementedError  # TODO: label 값으로 분기해서 각각 json 저장
 
 
 def compute_ambiguous_ratio(samples: list[dict[str, Any]]) -> float:
-    """전체 샘플 중 ambiguous 라벨 비율을 계산 (일요일 A안/B안 최종 결정에 사용).
+    """전체 샘플 중 ambiguous 라벨 비율을 계산 (파일럿 빈도·오류율 측정, 구절 단위 분할 검토용).
 
     입력: samples (build_sentence_pairs 결과, label 0/1/ambiguous 섞여 있음)
     출력: ambiguous 샘플 수 / 전체 샘플 수 (0.0 ~ 1.0)

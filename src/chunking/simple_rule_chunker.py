@@ -17,7 +17,7 @@ def chunk_document(document_text: str, document_id: str, patient_id: str, offset
     입력:
         document_text: 원본 문서 전체 텍스트
         document_id, patient_id: 식별자
-        offsets: render_records.py가 만든 {rx_id: {"start", "end"}} 오프셋 매핑
+        offsets: {rx_id: {"start", "end"}} 형태의 처방 구간 (형식 미정. 정답 위치 data/gold/record_spans.jsonl은 청킹 코드에서 읽으면 안 됨)
     출력:
         docs/schemas.md "청크" 스키마를 따르는 dict 리스트
         (chunk_method는 "simple_rule" 로 기록, 청크 1개 = 처방 1건)
