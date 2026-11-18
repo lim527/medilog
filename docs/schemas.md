@@ -91,13 +91,16 @@ MediLog 프로젝트에서 공통으로 쓰는 JSON 스키마 3종을 정리한 
   "question_type": "current_dose",
   "answer": "10mg",
   "gold_rx_ids": ["P001-V2-R1"],
-  "gold_evidence_spans": [{"start": 120, "end": 145}],
+  "gold_evidence_spans": [
+    {"document_id": "P001-narrative", "start": 120, "end": 145}
+  ],
   "distractor_rx_ids": ["P001-V1-R1"]
 }
 ```
 
 필드 설명:
 - `gold_rx_ids`: 정답을 뒷받침하는 처방 id 목록.
+- `gold_evidence_spans`: 정답 근거 위치 목록. 각 항목은 `document_id`와 원문 기준 `start`/`end`. 한 처방이 여러 문장에 걸치면 문장마다 항목을 하나씩 둔다.
 - `distractor_rx_ids`: 정답처럼 보이지만 아닌 처방 id (오답 유도용). 평가 코드만 사용.
 
 ## 3. 청크 (모든 청킹 방법 공통 출력 형식)
@@ -109,7 +112,7 @@ Fixed-size, Structure-aware, Simple Rule(R0), 규칙 기반(B안), 학습 기반
 {
   "chunk_id": "C001",
   "patient_id": "P001",
-  "document_id": "DOC001",
+  "document_id": "P001-narrative",
   "chunk_method": "fixed_256",
   "text": "...",
   "start": 120,
