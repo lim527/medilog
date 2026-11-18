@@ -1,7 +1,7 @@
 """
 경계 분류 모델 학습 모듈 (A안).
 
-KLUE-RoBERTa-base(configs/default.yaml의 training.boundary_model)를 파인튜닝해서,
+KLUE-RoBERTa-base(configs/default.yaml의 boundary_model.backbone)를 파인튜닝해서,
 인접한 두 문장 사이가 청크 경계인지 이진 분류하는 모델을 학습한다
 (0 = 유지, 같은 청크 / 1 = 분리, 새 청크 시작). 학습된 체크포인트는
 src/chunking/learned_chunker.py에서 로드해서 사용한다.

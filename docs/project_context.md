@@ -13,7 +13,7 @@
 
 학습 기반 청킹(A안)을 진행하기로 확정했다.
 
-- 모델: KLUE-RoBERTa(`klue/roberta-base`, `configs/default.yaml`의 `training.boundary_model`)로 **경계 분류**를 학습한다. 문서의 각 위치가 청크 경계인지 분류한다.
+- 모델: KLUE-RoBERTa(`klue/roberta-base`, `configs/default.yaml`의 `boundary_model.backbone`)로 **경계 분류**를 학습한다. 문서의 각 위치가 청크 경계인지 분류한다.
 - 실험 단계: A0~A3 (청킹 계획서 6.5절)
   - A0: 인접한 두 문장만 입력으로 경계 분류 (기본 모델)
   - A1: 앞뒤 주변 문맥 문장을 입력에 추가 (문맥 이해 효과 확인)
