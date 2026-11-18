@@ -96,10 +96,12 @@ TEMPLATES = {
     ],
 }
 PAIR_VERB = {"new": "처방하였다", "maintain": "유지하였다"}
-# 문장 종류 판별용 필드. 이전 처방 값만 쓰고 현재 처방 값은 하나도 안 쓰는 문장 = prior_reference
+PAIR_FLAGS = {"shared_attribute", "multi_rx_sentence"}  # 두 처방 묶음 템플릿의 flag
+# 문장 종류 판별용 필드. 이전 값 필드가 하나 이상 있고, 나머지는 모두 중립 필드인 문장 = prior_reference
 # (템플릿 이름이 아니라 문장에 들어간 필드로 판별하므로 held_out 템플릿에도 똑같이 붙는다)
+# 이전+현재 값을 한 문장에 쓰면 일반 처방 문장으로 둔다 (팀 결정). 새 필드는 기본적으로 현재 값 취급
 PRIOR_FIELDS = {"frm", "pdrug"}
-CURRENT_FIELDS = {"drug", "dose", "freq", "freq_n", "tm", "to", "cur_freq"}
+NEUTRAL_FIELDS = {"what"}  # "용량", "복용 횟수" 같은 항목 이름만 들어가는 필드
 DOSE_ONLY_TAIL = "{cur_freq} 복용은 그대로 유지한다."  # 용량만 바뀐 경우 현재 횟수를 알려 주는 꼬리 문장
 
 
@@ -274,7 +276,7 @@ def _emit(doc: _Doc, rxs: list[dict], visit_id: str, tid: str, sents: list[str],
     rx_ids = [rx["rx_id"] for rx in rxs]
     for s in sents:
         names = {n for _, n, _, _ in string.Formatter().parse(s) if n}
-        fl = flags + (["prior_reference"] if names & PRIOR_FIELDS and not names & CURRENT_FIELDS else [])
+        fl = flags + (["prior_reference"] if names & PRIOR_FIELDS and names <= PRIOR_FIELDS | NEUTRAL_FIELDS else [])
         doc.add(" ")
         start, end = doc.add(_josa(s.format(**fields)))
         doc.sentence(start, visit_id, rx_ids, "prescription", fl)
@@ -370,7 +372,7 @@ def summarize(records: list[dict]) -> str:
             rx_flags.setdefault((r["document_id"], s["rx_id"]), set()).update(s["flags"])
     fc = Counter(f for flags in rx_flags.values() for f in flags)
     lines.append("flags별 개수 (처방 기준): " + (", ".join(f"{f}={fc[f]}" for f in sorted(fc)) or "없음"))
-    hard = sum(1 for f in rx_flags.values() if f)
+    hard = sum(1 for f in rx_flags.values() if f & PAIR_FLAGS)  # 어려운 사례 = 두 처방 묶음 (HARD_RATE와 같은 정의)
     ratio = hard / len(rx_flags) if rx_flags else 0.0
     lines.append(f"서술형 처방 중 어려운 사례 비율: {hard}/{len(rx_flags)} = {ratio:.1%}")
     held = [t for ts in TEMPLATES.values() for t, _, h in ts if h]

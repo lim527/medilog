@@ -5,7 +5,7 @@ data/synthetic/records.jsonl의 문서(text)를 문장 단위로 분리하고, �
 "두 문장 사이가 청크 경계인지(label=1) 아닌지(label=0)"를 라벨링해서
 src/models/train_boundary.py의 학습 입력으로 쓸 데이터를 만든다.
 
-라벨은 data/gold/record_spans.jsonl의 sentences(문장 위치, visit_id, rx_ids, kind)를 보고 결정하지만,
+라벨은 data/gold/record_spans.jsonl의 sentences(문장 위치, visit_id, rx_ids, kind, flags)를 보고 결정하지만,
 학습 입력으로 쓰이는 sentence_1/sentence_2 문장 자체에는 정답 JSON 값을 넣지 않는다
 (정답을 입력에 섞으면 학습이 아니라 정답 누출이 되기 때문 - CLAUDE.md 규칙 확장).
 
@@ -52,7 +52,8 @@ def label_sentence_pair(sent1_info: dict[str, Any], sent2_info: dict[str, Any], 
         sent1_info, sent2_info: 문장별 메타데이터
             (문장이 어느 rx_id/visit_id/date에 속하는지, 공통 속성 설명 문장인지,
              이전 처방을 참조하는 문장인지, 한 문장에 여러 처방이 섞여 있는지 등.
-             data/gold/record_spans.jsonl의 sentences에 있는 rx_ids, kind로 판단)
+             data/gold/record_spans.jsonl의 sentences에 있는 rx_ids, kind, flags로 판단.
+             flags: shared_attribute / multi_rx_sentence / prior_reference, docs/schemas.md 1장)
         patient: data/gold/의 환자 dict (라벨 판단 근거로만 사용, 문장 내용에는 포함 안 함)
     출력: "0", "1", "ambiguous" 중 하나 (문서 상단의 라벨 규칙 참조)
     """
