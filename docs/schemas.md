@@ -186,6 +186,17 @@ Fixed-size, Structure-aware, Simple Rule(R0), 규칙 기반(B안), 학습 기반
 | `generated_answer` | 생성된 답변 문자열 |
 | `answer_correct` | 생성된 답변이 정답과 일치하면 1, 아니면 0 (`is_answer_correct`) |
 | `mislink_error` | 처방 오연결 오류(다른 약/다른 날짜 값을 답함)면 1, 아니면 0 (`is_mislink_error`) |
+| `question_type` | 질문 유형 (유형별 집계용) |
+| `doc_format` | 검색한 문서 형식 (`narrative` / `table`). 채점은 이 형식의 근거만 사용 |
+| `k` | Top-K 값. 한 질문이 K마다 한 줄씩 들어간다 |
+| `hard` | 그 형식 근거 중 hard가 하나라도 있으면 1 (어려운 평가셋) |
+| `has_distractor` | `distractor_rx_ids`가 있으면 1. 혼입률은 이 값이 1인 질문만 분모로 쓴다 |
+| `answer_match` | `exact`(정답 하나만 답함) / `contains`(정답과 다른 값을 같이 말함) / `wrong`. `answer_correct`는 `exact`만 1 |
+
+판정 기준 (`evaluate_retrieval.py`, `evaluate_answers.py` 모듈 설명에 자세히 있음)
+- 근거 span이 검색됐다 = 같은 문서의 검색 청크들 `source_spans` 합집합이 span을 **빈틈없이** 덮는다. 일부만 걸치면 미검색 (값이 잘릴 수 있으므로).
+- 혼입 = distractor 근거 span과 **조금이라도** 겹침. 정답 근거와 위치가 같은 span은 제외.
+- 답변 채점은 정답과 같은 종류의 값(용량/횟수/약 이름/중단)만 뽑아 `normalize.py`로 정규화한 뒤 비교한다. 답변 생성 프롬프트는 "값만 짧게" 답하도록 하는 것을 권장 (여러 값을 말하면 `contains`로 오답 처리).
 
 ## 5. 경계 학습 샘플 (`data/interim/boundary_labels.jsonl`, A안)
 
