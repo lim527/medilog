@@ -41,11 +41,13 @@ from src.preprocess.render_records import _josa
 QUESTIONS_PER_PATIENT = 3
 
 # 파일럿 30명 기준 개수. 환자 수가 바뀌면 같은 비율로 자동 조정한다 (scale_quota).
+# 비율 조정 (2026-11-19): 환자가 실제로 더 궁금해할 "끊은 약" 질문을 늘리고 현재 용량 질문을 줄였다.
+# 약 교체(drug_switch)는 가상 환자 30명 기록에 10건뿐이라 10개가 최대다.
 QUESTION_QUOTA = {
-    "current_dose": 25,
-    "dose_history": 20,
+    "current_dose": 15,
+    "dose_history": 15,
     "frequency": 20,
-    "stop": 15,
+    "stop": 30,
     "drug_switch": 10,
 }
 
