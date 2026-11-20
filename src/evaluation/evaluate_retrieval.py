@@ -12,6 +12,14 @@ search.py가 찾은 Top-K 청크가 정답 근거를 포함하는지 평가한�
    청크만 보고는 답할 수 없기 때문. 반대로 한 문장이 검색된 두 청크에 나뉘어 들어간 경우는
    LLM이 둘 다 보므로 덮인 것으로 인정한다.)
 - 채점은 검색한 형식(narrative / table)의 근거만 사용한다 (docs/schemas.md 2장).
+- 근거는 두 종류다 (2026-11-21).
+  - 필수 근거(required_evidence_spans): 이 질문에 답하는 데 꼭 필요한 문장
+    (정답 값 / 약 이름 / 이전·현재 관계 / 그 방문 날짜). 공식 지표는 이것을 기준으로 한다.
+    · Recall@K: 정답 값 문장(roles에 value)을 하나라도 덮으면 1
+    · 관계 완전성(relation_complete): 필수 근거를 전부 덮으면 1
+    · 어려운 평가셋(hard): 필수 근거 중 flags 있는 문장이 하나라도 있으면
+  - 처방 전체 근거(gold_evidence_spans): 정답 처방에 연결된 문장 전부. 참고 지표
+    rx_evidence_complete와 혼입 판정(정답과 같은 위치 제외)에만 쓴다.
 - 혼입: distractor 처방의 근거 span과 검색 청크가 "조금이라도" 겹치면 혼입으로 본다.
   (잘린 값이라도 LLM을 헷갈리게 할 수 있으므로 정답 판정보다 엄격하게 잡는다.)
   단, 정답 근거와 위치가 똑같은 span(예: "20mg에서 40mg으로 증량하였다"처럼
@@ -67,8 +75,16 @@ def _overlaps(start: int, end: int, intervals: list[tuple[int, int]]) -> bool:
     return any(s < end and start < e for s, e in intervals)
 
 
-def _gold_spans_for(question: dict[str, Any], fmt: str) -> list[dict[str, Any]]:
-    spans = [s for s in question["gold_evidence_spans"] if doc_format(s["document_id"]) == fmt]
+def _gold_spans_for(question: dict[str, Any], fmt: str, which: str = "required") -> list[dict[str, Any]]:
+    """채점에 쓸 근거 span (검색한 형식만).
+
+    which="required": 질문별 필수 근거 (required_evidence_spans). Recall@K·관계 완전성·hard의 기준.
+                      예전 질문 파일처럼 이 필드가 없으면 처방 전체 근거로 대신한다.
+    which="rx"      : 처방 전체 근거 (gold_evidence_spans). 참고 지표(rx_evidence_complete)용.
+    """
+    key = "required_evidence_spans" if which == "required" and "required_evidence_spans" in question \
+        else "gold_evidence_spans"
+    spans = [s for s in question[key] if doc_format(s["document_id"]) == fmt]
     if not spans:
         raise ValueError(f"{question['qid']}: {fmt} 형식 근거가 없음")
     return spans
@@ -118,7 +134,9 @@ def _covered_flags(retrieved_chunks: list[dict[str, Any]], gold: list[dict[str, 
 
 def compute_recall_at_k(retrieved_chunks: list[dict[str, Any]], question: dict[str, Any], k: int,
                         fmt: str | None = None) -> float:
-    """Evidence Recall@K: Top-K 청크가 정답 근거 span을 하나라도 덮으면 1.0, 아니면 0.0.
+    """Evidence Recall@K: Top-K 청크가 '정답 값 문장'(필수 근거 중 roles에 value가 있는 span)을
+    하나라도 덮으면 1.0, 아니면 0.0. 날짜·약 이름 문장만 찾은 것은 정답을 찾은 것으로 보지 않는다
+    (날짜 줄은 모든 처방이 공유하므로 그것만으로 맞았다고 하면 Recall이 부풀려진다).
 
     입력:
         retrieved_chunks: search.search()가 반환한 청크 리스트 (유사도 순)
@@ -129,20 +147,22 @@ def compute_recall_at_k(retrieved_chunks: list[dict[str, Any]], question: dict[s
     """
     top = retrieved_chunks[:k]
     gold = _gold_spans_for(question, _infer_format(top, fmt))
+    gold = [g for g in gold if "value" in g.get("roles", ["value"])]  # roles가 없는 예전 형식은 전부 value로 본다
     return 1.0 if any(_covered_flags(top, gold)) else 0.0
 
 
 def compute_relation_completeness(retrieved_chunks: list[dict[str, Any]], question: dict[str, Any],
-                                  fmt: str | None = None) -> bool:
-    """관계 완전성: 그 형식의 정답 근거 span이 검색 결과에 '전부' 덮이는지.
+                                  fmt: str | None = None, which: str = "required") -> bool:
+    """관계 완전성: 그 형식의 필수 근거 span(정답 값·약 이름·이전/현재 관계·날짜)이 검색 결과에 '전부' 덮이는지.
 
     입력:
         retrieved_chunks: 선택된 Top-K 청크
-        question: 평가 질문 dict (gold_evidence_spans 포함)
+        question: 평가 질문 dict (required_evidence_spans 포함)
         fmt: 검색한 형식. 없으면 청크에서 추론
+        which: "required"(기본, 필수 근거) 또는 "rx"(처방 전체 근거, 참고용)
     출력: 모든 근거 span이 덮이면 True, 하나라도 빠지면 False
     """
-    gold = _gold_spans_for(question, _infer_format(retrieved_chunks, fmt))
+    gold = _gold_spans_for(question, _infer_format(retrieved_chunks, fmt), which)
     return all(_covered_flags(retrieved_chunks, gold))
 
 
@@ -172,7 +192,8 @@ def compute_retrieved_context_token_count(retrieved_chunks: list[dict[str, Any]]
 
 
 def is_hard_question(question: dict[str, Any], fmt: str) -> bool:
-    """어려운 평가셋 여부: 그 형식 근거 중 hard가 하나라도 있으면 True (docs/schemas.md 2장)."""
+    """어려운 평가셋 여부: 그 형식 '필수' 근거 중 hard가 하나라도 있으면 True (docs/schemas.md 2장).
+    질문에 필요 없는 문장의 flags가 난이도에 끼어들지 않게 필수 근거만 본다."""
     return any(s["hard"] for s in _gold_spans_for(question, fmt))
 
 
@@ -219,6 +240,7 @@ def evaluate_retrieval(questions: list[dict[str, Any]],
                 "retrieved_token_count": compute_retrieved_context_token_count(top),
                 "evidence_recall": int(compute_recall_at_k(top, q, k, fmt)),
                 "relation_complete": int(compute_relation_completeness(top, q, fmt)),
+                "rx_evidence_complete": int(compute_relation_completeness(top, q, fmt, which="rx")),
                 "distractor_contamination": int(compute_distractor_contamination(top, q, rx_spans)),
             })
     return {"rows": rows, "summary": summarize_rows(rows)}
@@ -230,6 +252,7 @@ def _metric_means(rs: list[dict[str, Any]]) -> dict[str, float | None]:
     return {
         "evidence_recall": round(mean(r["evidence_recall"] for r in rs), 4),
         "relation_complete": round(mean(r["relation_complete"] for r in rs), 4),
+        "rx_evidence_complete": round(mean(r["rx_evidence_complete"] for r in rs), 4),
         "distractor_contamination": round(mean(r["distractor_contamination"] for r in with_d), 4) if with_d else None,
         "retrieved_token_count": round(mean(r["retrieved_token_count"] for r in rs), 1),
     }
