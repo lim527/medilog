@@ -95,27 +95,49 @@ flags는 문장 단위로 붙는다. 같은 처방이라도 문장마다 flags�
 - `thyroid_hypo`(갑상선기능저하증)와 `thyroid_hyper`(갑상선기능항진증) 약은 한 환자에게 같이 처방하지 않는다.
 - 같은 `exclusive_group` 안에서 방문 사이에 약을 바꾸는 것은 허용한다 (`drug_switch`).
 
-## 2. 평가 질문 (`data/evaluation/`)
+## 2. 평가 질문 (`data/evaluation/questions.jsonl`)
+
+`src/preprocess/generate_questions.py`가 만든다. 경로는 `configs/default.yaml`의 `paths.questions`.
 
 ```json
 {
-  "qid": "P001-Q3",
-  "patient_id": "P001",
-  "question": "혈압약 지금 몇 mg 먹어야 해요?",
-  "question_type": "current_dose",
-  "answer": "10mg",
-  "gold_rx_ids": ["P001-V2-R1"],
+  "qid": "P004-Q1",
+  "patient_id": "P004",
+  "question": "푸로세미드 바꾸기 전 용량이 얼마였죠?",
+  "question_type": "dose_history",
+  "answer": "20mg",
+  "gold_rx_ids": ["P004-V3-R2"],
   "gold_evidence_spans": [
-    {"document_id": "P001-narrative", "start": 120, "end": 145}
+    {"document_id": "P004-narrative", "start": 554, "end": 574, "hard": false},
+    {"document_id": "P004-narrative", "start": 575, "end": 591, "hard": true},
+    {"document_id": "P004-narrative", "start": 592, "end": 612, "hard": false},
+    {"document_id": "P004-table", "start": 475, "end": 511, "hard": false}
   ],
-  "distractor_rx_ids": ["P001-V1-R1"]
+  "distractor_rx_ids": []
 }
 ```
+(서술형 근거 3문장: "푸로세미드는 40mg으로 증량하였다." / "이전에는 20mg 복용하였다."(prior_reference → hard) / "하루 한 번 복용은 그대로 유지한다.")
 
 필드 설명:
+- `question`: 환자 말투 질문. 청킹·검색 쪽으로는 이 문장만 넘긴다. 정답 값(용량 숫자, 바꾼 약 이름 등)은 넣지 않는다.
+- `question_type`: 아래 5종 중 하나. "지금"은 환자의 마지막 방문 기준이다.
+
+  | 코드 | 묻는 것 | `answer` 예 |
+  | --- | --- | --- |
+  | `current_dose` | 현재 용량 | `10mg` |
+  | `dose_history` | 용량이 바뀌기 전 용량 (용량이 한 번만 바뀐 약) | `20mg` |
+  | `frequency` | 현재 하루 복용 횟수 | `2회/일`, `필요시` |
+  | `stop` | 중단한 약을 지금도 먹는지 | `중단` |
+  | `drug_switch` | 같은 계열로 바꾼 뒤 지금 먹는 약 | `로사르탄` |
+
+- `answer`: `normalize.py`로 정규화한 값 (용량 `normalize_dose_unit`, 횟수 `normalize_frequency`). 채점도 생성 답변을 같은 함수로 정규화한 뒤 비교한다. 교체 전 약을 "지금" 기준으로 물으면 정답은 `중단`이다.
 - `gold_rx_ids`: 정답을 뒷받침하는 처방 id 목록.
-- `gold_evidence_spans`: 정답 근거 위치 목록. 각 항목은 `document_id`와 원문 기준 `start`/`end`. 한 처방이 여러 문장에 걸치면 문장마다 항목을 하나씩 둔다.
-- `distractor_rx_ids`: 정답처럼 보이지만 아닌 처방 id (오답 유도용). 평가 코드만 사용.
+- `gold_evidence_spans`: 정답 근거 위치 목록. **서술형·표형 문서의 근거를 모두** 넣는다. 각 항목은 `document_id`, 원문 기준 `start`/`end`, `hard`.
+  - 한 처방이 여러 문장에 걸치면 문장마다 항목을 하나씩 둔다 (관계 완전성은 해당 형식 항목이 전부 검색돼야 1).
+  - 채점할 때는 검색한 형식의 `document_id`(`-narrative` / `-table`) 항목만 골라 쓴다.
+  - `hard`: 그 문장의 flags(`multi_rx_sentence`, `shared_attribute`, `prior_reference`)가 하나라도 있으면 `true`. 경계 라벨(5장)과는 별개다.
+  - 어려운 평가셋: 형식별로, 그 형식 항목 중 `hard: true`가 하나라도 있는 질문.
+- `distractor_rx_ids`: 정답처럼 보이지만 아닌 처방 id (같은 약의 이전·이후 처방, 교체 전 약 등). 없으면 빈 목록. 평가 코드만 사용.
 
 ## 3. 청크 (모든 청킹 방법 공통 출력 형식)
 

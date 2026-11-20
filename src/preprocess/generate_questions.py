@@ -1,47 +1,436 @@
 """
 평가용 질문(data/evaluation/) 생성 모듈.
 
-가상 환자 정답 JSON(data/gold/)을 바탕으로, docs/schemas.md의 "평가 질문" 스키마에
-맞는 질문들을 생성한다. 질문 말투는 AI-Hub 71762 데이터를 참고한다(convert_aihub.py로
-변환된 질문 말투 샘플을 참고 자료로만 사용, 그대로 복사하지 않음).
+가상 환자 정답 JSON(data/gold/patients.jsonl)과 정답 위치(data/gold/record_spans.jsonl)를 읽어서,
+docs/schemas.md 2장 "평가 질문" 스키마에 맞는 질문을 만든다. LLM 없이 템플릿과 난수(seed)만 쓴다.
 
-question_type 예시: current_dose(현재 용량), dose_history(용량 변경 이력),
-drug_change(약물 변경 여부) 등.
+팀 결정 (docs/project_context.md 7절):
+- 환자당 질문 3개. 질문 유형 비율은 환자별이 아니라 전체에서 맞춘다 (QUESTION_QUOTA).
+- "지금" = 환자의 마지막 방문. 중단된 약은 "중단", 같은 계열로 교체된 경우 새 약이 현재 약이다.
+- 정답(answer)은 normalize.py로 정규화한 값으로 저장한다.
+- gold_evidence_spans에는 정답 처방의 근거 위치를 서술형·표형 문서 모두에서 전부 넣는다.
+  항목마다 hard를 단다: 그 span의 flags가 비어 있지 않으면 true.
+- 복용 시점(식후 등)은 질문에 쓰지 않는다 (문서에 없을 수 있음).
+
+질문 유형 (question_type):
+- current_dose : 마지막 방문 기준 현재 용량              answer 예: "10mg"
+- dose_history : 용량이 바뀌기 전 용량                    answer 예: "20mg"
+- frequency    : 마지막 방문 기준 하루 복용 횟수           answer 예: "2회/일", "필요시"
+- stop         : 중단한 약을 지금도 먹는지                 answer: "중단"
+- drug_switch  : 같은 계열로 바꾼 뒤 지금 먹는 약 이름       answer 예: "로사르탄"
+
+실행: python -m src.preprocess.generate_questions [--show P001]
 """
 
 from __future__ import annotations
 
+import argparse
+import json
+import random
+import re
+from collections import Counter, defaultdict
 from typing import Any
 
+import yaml
 
-def generate_question_for_visit(patient: dict[str, Any], visit_index: int, question_type: str) -> dict[str, Any]:
-    """특정 환자의 특정 방문 시점을 기준으로 질문 하나를 생성.
+from src.preprocess.generate_patients import ROOT, write_jsonl
+from src.preprocess.normalize import normalize_dose_unit, normalize_frequency
+from src.preprocess.render_records import _josa
 
-    입력:
-        patient: 환자 dict (data/gold/ 스키마)
-        visit_index: 몇 번째 방문을 기준으로 질문을 만들지
-        question_type: 질문 종류 (예: "current_dose")
-    출력:
-        docs/schemas.md의 "평가 질문" 스키마를 따르는 dict
-        (qid, patient_id, question, question_type, answer, gold_rx_ids,
-         gold_evidence_spans, distractor_rx_ids)
+# ===== 역할2가 정한 설정 (바꾸려면 여기만 고친다) =====
+QUESTIONS_PER_PATIENT = 3
+
+# 파일럿 30명 기준 개수. 환자 수가 바뀌면 같은 비율로 자동 조정한다 (scale_quota).
+# 비율 조정 (2026-11-19): 환자가 실제로 더 궁금해할 "끊은 약" 질문을 늘리고 현재 용량 질문을 줄였다.
+# 약 교체(drug_switch)는 가상 환자 30명 기록에 10건뿐이라 10개가 최대다.
+QUESTION_QUOTA = {
+    "current_dose": 15,
+    "dose_history": 15,
+    "frequency": 20,
+    "stop": 30,
+    "drug_switch": 10,
+}
+
+# 후보가 부족해 못 채운 개수를 넘겨받는 순서
+FALLBACK_ORDER = ["current_dose", "frequency", "dose_history", "stop", "drug_switch"]
+
+# 환자 말투 질문 템플릿. {drug}, {pdrug}에 약 이름이 들어가고 조사는 _josa()가 고른다.
+# 질문 문장에는 정답 값(용량 숫자, 날짜, 바꾼 약 이름)을 넣지 않는다.
+TEMPLATES = {
+    "current_dose": [
+        "{drug} 지금 몇 mg 먹어야 해요?",
+        "{drug}(은)는 요즘 용량이 어떻게 돼요?",
+        "제가 지금 먹는 {drug} 용량이 얼마예요?",
+    ],
+    "dose_history": [
+        "{drug} 용량 바뀌기 전에는 몇 mg 먹었어요?",
+        "{drug} 원래는 몇 mg이었어요?",
+        "{drug} 바꾸기 전 용량이 얼마였죠?",
+    ],
+    "frequency": [
+        "{drug}(은)는 하루에 몇 번 먹어야 해요?",
+        "{drug} 지금 하루 몇 번 먹는 거예요?",
+        "요즘 {drug} 복용 횟수가 어떻게 돼요?",
+    ],
+    "stop": [
+        "{drug} 아직 먹어야 해요?",
+        "{drug}(은)는 지금도 계속 먹는 약이에요?",
+        "{drug} 지금 먹고 있는 거 맞아요?",
+    ],
+    "drug_switch": [
+        "{pdrug} 대신 지금 먹는 약이 뭐예요?",
+        "{pdrug}에서 바꾼 약 이름이 뭐예요?",
+        "{pdrug} 말고 지금은 무슨 약 먹어요?",
+    ],
+}
+
+
+# ===== 처방 이력 정리 =====
+
+def build_chains(patient: dict[str, Any]) -> tuple[dict[str, dict], dict[str, list[str]]]:
+    """처방 id -> 처방 dict, 그리고 처방 id -> 같은 약 계보(첫 처방부터 이 처방까지의 rx_id 목록).
+
+    입력: patient (data/gold/patients.jsonl 한 줄)
+    출력: (rx_by_id, lineage). lineage는 previous_rx_id를 따라 거슬러 올라간 목록.
+          drug_switch는 다른 약에서 넘어온 처방이라 같은 약 계보는 거기서 끊는다.
     """
-    raise NotImplementedError  # TODO: question_type별 질문 템플릿 + 정답 처방 추적
+    rx_by_id: dict[str, dict] = {}
+    for v in patient["visits"]:
+        for rx in v["prescriptions"]:
+            rx_by_id[rx["rx_id"]] = {**rx, "visit_id": v["visit_id"], "date": v["date"]}
+    lineage: dict[str, list[str]] = {}
+    for rid, rx in rx_by_id.items():
+        chain = [rid]
+        cur = rx
+        while cur["previous_rx_id"] and cur["status"] != "drug_switch":
+            cur = rx_by_id[cur["previous_rx_id"]]
+            chain.append(cur["rx_id"])
+        lineage[rid] = list(reversed(chain))
+    return rx_by_id, lineage
 
 
-def generate_questions_for_patient(patient: dict[str, Any], question_types: list[str]) -> list[dict[str, Any]]:
-    """환자 한 명에 대해 여러 종류의 질문을 생성.
+def active_at_last_visit(patient: dict[str, Any]) -> list[dict]:
+    """마지막 방문에서 복용 중인 처방 목록 (stop 제외)."""
+    return [rx for rx in patient["visits"][-1]["prescriptions"] if rx["status"] != "stop"]
 
-    입력: patient dict, question_types (생성할 질문 유형 목록)
-    출력: generate_question_for_visit() 결과 리스트
+
+# ===== 근거 위치 =====
+
+def evidence_spans(rx_ids: list[str], spans_by_rx: dict[str, list[dict]]) -> list[dict]:
+    """정답 처방들의 근거 위치를 서술형·표형 문서 모두에서 모아 반환.
+
+    입력: rx_ids, spans_by_rx (rx_id -> [{document_id, start, end, flags, ...}, ...])
+    출력: [{"document_id", "start", "end", "hard"}, ...]  (문서 id, 시작 위치 순)
     """
-    raise NotImplementedError  # TODO: 방문/약물 조합을 순회하며 질문 생성
+    out = []
+    for rid in rx_ids:
+        for s in spans_by_rx[rid]:
+            out.append({"document_id": s["document_id"], "start": s["start"], "end": s["end"],
+                        "hard": bool(s["flags"])})
+    return sorted(out, key=lambda x: (x["document_id"], x["start"]))
 
 
-def save_questions(questions: list[dict[str, Any]], out_path: str) -> None:
-    """생성된 질문 목록을 data/evaluation/에 JSON으로 저장.
+def span_text(rid: str, fmt: str, spans_by_rx: dict, texts: dict) -> str:
+    """처방 rid의 특정 형식(narrative/table) 근거 문장들을 이어 붙인 문자열."""
+    return " ".join(texts[s["document_id"]][s["start"]:s["end"]]
+                    for s in spans_by_rx[rid] if s["document_id"].endswith(fmt))
 
-    입력: questions 리스트, out_path (저장 경로)
-    출력: 없음 (파일로 저장)
+
+_DOSE_IN_TEXT = re.compile(r"\d[\d,]*(?:\.\d+)?\s*(?:mcg|mg|μg|㎎|g|U|밀리그램|마이크로그램|그램|단위)")
+
+
+def dose_in(text: str, dose: str) -> bool:
+    """원문 조각에 이 용량이 적혀 있는지 (표기 차이는 normalize_dose_unit으로 맞춰서 비교)."""
+    want = normalize_dose_unit(dose)
+    for m in _DOSE_IN_TEXT.finditer(text):
+        try:
+            if normalize_dose_unit(m.group(0)) == want:
+                return True
+        except ValueError:
+            continue
+    return False
+
+
+def stated_in_both(rid: str, check, spans_by_rx: dict, texts: dict) -> bool:
+    """정답 값이 서술형·표형 근거 문장 모두에 실제로 적혀 있는지."""
+    return all(check(span_text(rid, fmt, spans_by_rx, texts)) for fmt in ("narrative", "table"))
+
+
+# ===== 유형별 후보 만들기 =====
+
+def candidates_for_patient(patient: dict, spans_by_rx: dict, texts: dict) -> dict[str, list[dict]]:
+    """환자 한 명에서 만들 수 있는 질문 후보를 유형별로 모은다.
+
+    출력: {question_type: [후보 dict, ...]}. 후보 dict에는 템플릿 값(drug/pdrug), answer,
+          gold_rx_ids, distractor_rx_ids, 한 환자 안에서 같은 약을 두 번 묻지 않기 위한 key가 들어 있다.
     """
-    raise NotImplementedError  # TODO: json.dump (ensure_ascii=False)
+    rx_by_id, lineage = build_chains(patient)
+    cands: dict[str, list[dict]] = defaultdict(list)
+
+    def descendants(rid):  # rid를 계보에 포함하는 처방들 (자기 자신 포함)
+        return [r for r in rx_by_id.values() if rid in lineage[r["rx_id"]]]
+
+    # 1) 현재 용량 / 2) 현재 횟수: 마지막 방문 처방 기준
+    for rx in active_at_last_visit(patient):
+        rid = rx["rx_id"]
+        older = [rx_by_id[r] for r in lineage[rid][:-1]]
+        # 현재 값이 근거 문장(서술형·표형 모두)에 직접 적혀 있을 때만 출제한다
+        if stated_in_both(rid, lambda t: dose_in(t, rx["dose"]), spans_by_rx, texts):
+            cands["current_dose"].append({
+                "drug": rx["drug"], "key": rx["drug_id"],
+                "answer": normalize_dose_unit(rx["dose"]),
+                "gold_rx_ids": [rid],
+                # 같은 약의 과거 처방 중 용량이 다른 것 = 오답 유도
+                "distractor_rx_ids": [o["rx_id"] for o in older if o["dose"] and o["dose"] != rx["dose"]],
+            })
+        if all(s["freq_expr"] for s in spans_by_rx[rid]):  # 렌더러가 기록한 횟수 표현이 모든 근거에 있음
+            cands["frequency"].append({
+                "drug": rx["drug"], "key": rx["drug_id"],
+                "answer": normalize_frequency(rx["freq"]),
+                "gold_rx_ids": [rid],
+                "distractor_rx_ids": [o["rx_id"] for o in older if o["freq"] and o["freq"] != rx["freq"]],
+            })
+
+    # 3) 변경 전 용량: 용량 값이 정확히 한 번 바뀐 약만 (여러 번 바뀌면 "바뀌기 전"이 애매함)
+    for v in patient["visits"]:
+        for rx in v["prescriptions"]:
+            if rx["status"] != "dose_change":
+                continue
+            rx = rx_by_id[rx["rx_id"]]  # 방문 날짜가 붙은 처방
+            prev = rx_by_id[rx["previous_rx_id"]]
+            if prev["dose"] == rx["dose"]:
+                continue  # 횟수만 바뀐 경우
+            full = sorted({r["rx_id"]: r for r in [rx_by_id[x] for x in lineage[rx["rx_id"]]]
+                           + descendants(rx["rx_id"])}.values(), key=lambda r: r["date"])
+            n_changes = sum(1 for a, b in zip(full, full[1:]) if a["dose"] and b["dose"] and a["dose"] != b["dose"])
+            if n_changes != 1:
+                continue
+            # 변경 처방의 근거 문장에 이전 용량이 적혀 있어야 한다 ("20mg에서 40mg으로", "이전에는 20mg")
+            if not stated_in_both(rx["rx_id"], lambda t: dose_in(t, prev["dose"]), spans_by_rx, texts):
+                continue
+            cands["dose_history"].append({
+                "drug": rx["drug"], "key": rx["drug_id"],
+                "answer": normalize_dose_unit(prev["dose"]),
+                "gold_rx_ids": [rx["rx_id"]],
+                # 바뀐 뒤 처방(현재 용량만 적힌 것) = 오답 유도
+                "distractor_rx_ids": [r["rx_id"] for r in full if r["date"] > rx["date"]],
+            })
+
+    # 4) 중단
+    for v in patient["visits"]:
+        for rx in v["prescriptions"]:
+            if rx["status"] == "stop":
+                cands["stop"].append({
+                    "drug": rx["drug"], "key": rx["drug_id"],
+                    "answer": "중단",
+                    "gold_rx_ids": [rx["rx_id"]],
+                    # 중단 전까지 먹던 처방 = 오답 유도
+                    "distractor_rx_ids": lineage[rx["rx_id"]][:-1],
+                })
+
+    # 5) 교체: 새 약이 마지막 방문까지 계속 복용 중일 때만 ("지금" 기준)
+    active_ids = {rx["rx_id"] for rx in active_at_last_visit(patient)}
+    for v in patient["visits"]:
+        for rx in v["prescriptions"]:
+            if rx["status"] != "drug_switch":
+                continue
+            if not any(rx["rx_id"] in lineage[a] for a in active_ids):
+                continue
+            prev = rx_by_id[rx["previous_rx_id"]]
+            cands["drug_switch"].append({
+                # 바꾼 약 이름이 정답이라, 같은 환자의 다른 질문에 새 약 이름도 나오지 않게 두 약을 모두 key로 쓴다
+                "drug": rx["drug"], "pdrug": prev["drug"], "key": prev["drug_id"], "also_key": rx["drug_id"],
+                "answer": rx["drug"],
+                "gold_rx_ids": [rx["rx_id"]],
+                # 교체 전 약의 처방 = 오답 유도
+                "distractor_rx_ids": lineage[prev["rx_id"]],
+            })
+    return cands
+
+
+# ===== 전체 배분 =====
+
+def scale_quota(n_patients: int) -> dict[str, int]:
+    """QUESTION_QUOTA(30명 기준)를 환자 수에 맞게 조정. 합계는 n_patients * QUESTIONS_PER_PATIENT."""
+    total = n_patients * QUESTIONS_PER_PATIENT
+    base = sum(QUESTION_QUOTA.values())
+    q = {t: (n * total) // base for t, n in QUESTION_QUOTA.items()}
+    i = 0
+    while sum(q.values()) < total:  # 나머지는 앞쪽 유형부터 1개씩
+        q[FALLBACK_ORDER[i % len(FALLBACK_ORDER)]] += 1
+        i += 1
+    return q
+
+
+def assign(all_cands: dict[str, dict[str, list[dict]]], quota: dict[str, int],
+           rng: random.Random) -> dict[str, list[tuple[str, dict]]]:
+    """환자당 3개, 유형별 개수(quota)를 최대한 맞추도록 질문을 고른다.
+
+    - 후보가 적은 유형부터 고른다.
+    - 1차: 한 환자 안에서 같은 약(key)을 두 번 묻지 않는다.
+    - 2차: 그래도 못 채우면 같은 약을 다른 유형으로 묻는 것까지 허용한다
+           (복용 중인 약이 2개뿐인 환자가 있음). 같은 약·같은 유형은 끝까지 금지.
+    - 고르는 순서: 그 유형을 덜 받은 환자 → 남은 칸이 많은 환자 → 다른 선택지가 적은 환자.
+    - 그래도 못 채운 개수는 FALLBACK_ORDER 순서로 다른 유형에 넘긴다.
+    출력: {patient_id: [(question_type, 후보), ...]}
+    """
+    chosen: dict[str, list[tuple[str, dict]]] = {pid: [] for pid in all_cands}
+    remaining = dict(quota)
+
+    def free(pid):
+        return QUESTIONS_PER_PATIENT - len(chosen[pid])
+
+    def options(pid, t, strict):
+        def keys(c):
+            return {c["key"], c.get("also_key")} - {None}
+        used_keys = set().union(*(keys(c) for _, c in chosen[pid])) if chosen[pid] else set()
+        used_pairs = {(tt, c["key"]) for tt, c in chosen[pid]}
+        return [c for c in all_cands[pid].get(t, [])
+                if (t, c["key"]) not in used_pairs and (not strict or not (keys(c) & used_keys))]
+
+    def fill(t, strict):
+        while remaining[t] > 0:
+            pids = [p for p in all_cands if free(p) > 0 and options(p, t, strict)]
+            if not pids:
+                return
+            rng.shuffle(pids)
+            pids.sort(key=lambda p: (sum(1 for tt, _ in chosen[p] if tt == t), -free(p),
+                                     sum(len(options(p, x, strict)) for x in quota)))
+            p = pids[0]
+            chosen[p].append((t, rng.choice(options(p, t, strict))))
+            remaining[t] -= 1
+
+    order = sorted(quota, key=lambda t: sum(len(c.get(t, [])) for c in all_cands.values()))
+    for strict in (True, False):
+        for t in order:
+            fill(t, strict)
+
+    short = sum(remaining.values())
+    if short:
+        print(f"[알림] 후보 부족: {', '.join(f'{t} {n}개' for t, n in remaining.items() if n)} → 다른 유형으로 대체")
+        remaining = {t: 0 for t in remaining}
+        for t in FALLBACK_ORDER:
+            remaining[t] = short
+            fill(t, strict=False)
+            short, remaining[t] = remaining[t], 0
+            if short == 0:
+                break
+    return chosen
+
+
+def make_question(pid: str, idx: int, t: str, c: dict, spans_by_rx: dict, rng: random.Random) -> dict:
+    """후보 하나를 docs/schemas.md 2장 형식의 질문 dict로 바꾼다."""
+    text = _josa(rng.choice(TEMPLATES[t]).format(drug=c["drug"], pdrug=c.get("pdrug", "")))
+    return {
+        "qid": f"{pid}-Q{idx}",
+        "patient_id": pid,
+        "question": text,
+        "question_type": t,
+        "answer": c["answer"],
+        "gold_rx_ids": c["gold_rx_ids"],
+        "gold_evidence_spans": evidence_spans(c["gold_rx_ids"], spans_by_rx),
+        "distractor_rx_ids": c["distractor_rx_ids"],
+    }
+
+
+def generate_questions(patients: list[dict], record_spans: list[dict], records: list[dict],
+                       seed: int) -> list[dict]:
+    """전체 환자에 대해 질문을 만든다. 같은 입력·seed면 결과가 항상 같다."""
+    rng = random.Random(seed)
+    texts = {r["document_id"]: r["text"] for r in records}
+    spans_by_rx: dict[str, list[dict]] = defaultdict(list)
+    for doc in record_spans:
+        for s in doc["spans"]:
+            spans_by_rx[s["rx_id"]].append({**s, "document_id": doc["document_id"]})
+
+    all_cands = {p["patient_id"]: candidates_for_patient(p, spans_by_rx, texts) for p in patients}
+    chosen = assign(all_cands, scale_quota(len(patients)), rng)
+
+    questions = []
+    type_order = list(QUESTION_QUOTA)
+    for p in patients:
+        pid = p["patient_id"]
+        items = sorted(chosen[pid], key=lambda x: type_order.index(x[0]))
+        for i, (t, c) in enumerate(items, start=1):
+            questions.append(make_question(pid, i, t, c, spans_by_rx, rng))
+    return questions
+
+
+# ===== 검사 =====
+
+def validate_questions(questions: list[dict], patients: list[dict], records: list[dict]) -> None:
+    """생성한 질문이 팀 규칙을 지키는지 검사. 하나라도 어기면 ValueError."""
+    errors = []
+    texts = {r["document_id"]: r["text"] for r in records}
+    per_patient = Counter(q["patient_id"] for q in questions)
+    for p in patients:
+        if per_patient[p["patient_id"]] != QUESTIONS_PER_PATIENT:
+            errors.append(f"{p['patient_id']}: 질문 {per_patient[p['patient_id']]}개")
+    for q in questions:
+        qid = q["qid"]
+        docs = {s["document_id"].rsplit("-", 1)[1] for s in q["gold_evidence_spans"]}
+        if docs != {"narrative", "table"}:
+            errors.append(f"{qid}: 서술형·표형 근거가 모두 있어야 함 ({docs})")
+        for s in q["gold_evidence_spans"]:
+            if not texts[s["document_id"]][s["start"]:s["end"]].strip():
+                errors.append(f"{qid}: 빈 근거 위치 {s}")
+        if q["answer"] != "중단" and q["answer"] in q["question"]:
+            errors.append(f"{qid}: 질문에 정답 노출")
+        if q["question_type"] in ("current_dose", "dose_history") and normalize_dose_unit(q["answer"]) != q["answer"]:
+            errors.append(f"{qid}: 용량 정답 정규화 안 됨")
+        if q["question_type"] == "frequency" and normalize_frequency(q["answer"]) != q["answer"]:
+            errors.append(f"{qid}: 횟수 정답 정규화 안 됨")
+        if set(q["gold_rx_ids"]) & set(q["distractor_rx_ids"]):
+            errors.append(f"{qid}: 정답 처방과 오답 처방이 겹침")
+    if errors:
+        raise ValueError("질문 검사 실패:\n" + "\n".join(errors))
+
+
+def summarize(questions: list[dict]) -> str:
+    """유형별 개수와 hard 개수 요약."""
+    lines = [f"질문 {len(questions)}개"]
+    by_type = Counter(q["question_type"] for q in questions)
+    lines.append("유형별: " + ", ".join(f"{t}={by_type[t]}" for t in QUESTION_QUOTA))
+    for fmt in ("narrative", "table"):
+        hard = sum(1 for q in questions
+                   if any(s["hard"] for s in q["gold_evidence_spans"] if s["document_id"].endswith(fmt)))
+        lines.append(f"{fmt} 어려운 평가셋(그 형식 근거 중 hard 1개 이상): {hard}개")
+    multi = sum(1 for q in questions
+                if sum(1 for s in q["gold_evidence_spans"] if s["document_id"].endswith("narrative")) > 1)
+    lines.append(f"서술형 근거가 2문장 이상인 질문: {multi}개")
+    lines.append(f"오답 유도 처방이 없는 질문: {sum(1 for q in questions if not q['distractor_rx_ids'])}개")
+    return "\n".join(lines)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="평가 질문 생성")
+    parser.add_argument("--show", metavar="PATIENT_ID", action="append", default=[],
+                        help="이 환자의 질문과 근거 문장을 출력 (여러 번 지정 가능)")
+    args = parser.parse_args()
+
+    with open(ROOT / "configs/default.yaml", encoding="utf-8") as f:
+        cfg = yaml.safe_load(f)
+    paths = cfg["paths"]
+
+    def read(key):
+        with open(ROOT / paths[key], encoding="utf-8") as f:
+            return [json.loads(line) for line in f if line.strip()]
+
+    patients, record_spans, records = read("patients"), read("record_spans"), read("records")
+    questions = generate_questions(patients, record_spans, records, cfg["seed"])
+    validate_questions(questions, patients, records)
+    write_jsonl(ROOT / paths["questions"], questions)
+    print(f"저장: {paths['questions']} (검사 통과)\n")
+    print(summarize(questions))
+
+    texts = {r["document_id"]: r["text"] for r in records}
+    for q in questions:
+        if q["patient_id"] in args.show:
+            print(f"\n[{q['qid']}] ({q['question_type']}) {q['question']}  →  {q['answer']}")
+            for s in q["gold_evidence_spans"]:
+                mark = " (hard)" if s["hard"] else ""
+                print(f"   {s['document_id']}{mark}: {texts[s['document_id']][s['start']:s['end']]!r}")
+
+
+if __name__ == "__main__":
+    main()

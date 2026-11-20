@@ -13,6 +13,7 @@ paths:
   gold_dir: data/gold                # 정답 JSON (평가 전용, 청킹/검색 코드에서 읽지 않음)
   splits_dir: data/splits            # 환자 ID 단위 train/val/test 분할 파일
   evaluation_dir: data/evaluation    # 평가 질문셋, 평가 결과 중간 산물
+  questions: data/evaluation/questions.jsonl     # 평가 질문 (generate_questions.py 출력)
   results_dir: results               # 실험 결과 (리포트, 표, 그림 등)
   drug_list: configs/drug_list.csv   # 가상 환자 생성에 쓰는 약물 목록 (30종)
   patients: data/gold/patients.jsonl            # 가상 환자 정답 JSON
