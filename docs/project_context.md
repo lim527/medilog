@@ -53,12 +53,12 @@
 
 | 지표 | 의미 |
 | --- | --- |
-| Evidence Recall@K | 정답 근거가 Top-K(1/3/5) 검색 결과에 하나라도 들어 있는가 |
-| 관계 완전성 (relation_complete) | 정답 근거 span이 **전부** 검색 결과에 들어 있는가 |
+| Evidence Recall@K | 정답 값 문장이 Top-K(1/3/5) 검색 결과에 하나라도 들어 있는가 |
+| 관계 완전성 (relation_complete) | 질문별 필수 근거(정답 값·약 이름·이전/현재 관계·날짜)가 **전부** 검색 결과에 들어 있는가 |
 | 혼입 (distractor_contamination) | 정답처럼 보이는 오답 처방(`distractor_rx_ids`)이 섞였는가 |
 | 검색 토큰 수 (retrieved_token_count) | Top-K 청크의 토큰 수 합 (비용) |
-| 답변 정확도 (answer_correct) | 생성 답변이 정답과 일치하는가 |
-| 오연결 (mislink_error) | 다른 약·다른 날짜의 값을 답했는가 |
+| 답변 정확도 (answer_correct) | 생성 답변이 정답과 일치하는가 (엄격·관대 정확도 함께 보고) |
+| 오연결 (mislink_error) | 오답이면서 같은 약의 다른 시점 처방(`distractor_rx_ids`) 값을 답했는가. distractor가 있는 질문만 분모 |
 
 ## 5. 역할
 
@@ -91,6 +91,8 @@
 - "현재" = 마지막 방문 기준. 마지막 방문에서 중단된 약은 "중단", 교체된 약은 새 약이 현재 약이다.
 - 정답은 정규화된 값으로 저장하고, 채점도 정규화 값끼리 비교한다.
 - 질문은 환자당 3개.
+- 중단 여부(`stop`) 질문은 정답 `중단`과 `복용 중`을 같은 수로 섞는다 (전부 `중단`이면 찍어도 맞으므로, 2026-11-21).
+- 근거는 질문별 필수 근거(`required_evidence_spans`)와 처방 전체 근거(`gold_evidence_spans`)로 나누고, 공식 검색 지표는 필수 근거 기준 (2026-11-21).
 - AI-Hub 공식 자료(71874) 검색은 이후 확장 범위로 미룬다.
 - A안 경계 라벨
   - 판단 순서 (팀 동의, `docs/schemas.md` 5장·`make_boundary_labels.py`와 같은 내용): `record_spans.jsonl`의 `sentences`에서 이웃한 두 문장(앞 A, 뒤 B)을 비교하고, 위에서부터 처음 맞는 규칙 하나만 적용한다.

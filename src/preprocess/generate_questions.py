@@ -8,15 +8,20 @@ docs/schemas.md 2장 "평가 질문" 스키마에 맞는 질문을 만든다. LL
 - 환자당 질문 3개. 질문 유형 비율은 환자별이 아니라 전체에서 맞춘다 (QUESTION_QUOTA).
 - "지금" = 환자의 마지막 방문. 중단된 약은 "중단", 같은 계열로 교체된 경우 새 약이 현재 약이다.
 - 정답(answer)은 normalize.py로 정규화한 값으로 저장한다.
-- gold_evidence_spans에는 정답 처방의 근거 위치를 서술형·표형 문서 모두에서 전부 넣는다.
+- gold_evidence_spans에는 정답 처방의 근거 위치를 서술형·표형 문서 모두에서 전부 넣는다 (처방 전체 근거).
   항목마다 hard를 단다: 그 span의 flags가 비어 있지 않으면 true.
+- required_evidence_spans에는 이 질문에 답하는 데 꼭 필요한 근거만 넣는다 (질문별 필수 근거, 2026-11-21).
+  정답 값 문장 + 약 이름 문장 + 이전·현재 관계 문장 + 그 방문의 날짜. 검색 지표·hard 판정은 이것을 기준으로 한다.
 - 복용 시점(식후 등)은 질문에 쓰지 않는다 (문서에 없을 수 있음).
+- 용량 질문에는 단위(mg 등)를 쓰지 않는다. 정답이 mcg인 약도 있기 때문 (2026-11-21).
 
 질문 유형 (question_type):
 - current_dose : 마지막 방문 기준 현재 용량              answer 예: "10mg"
 - dose_history : 용량이 바뀌기 전 용량                    answer 예: "20mg"
 - frequency    : 마지막 방문 기준 하루 복용 횟수           answer 예: "2회/일", "필요시"
-- stop         : 중단한 약을 지금도 먹는지                 answer: "중단"
+- stop         : 이 약을 지금도 먹는지 (중단 여부)          answer: "중단" 또는 "복용 중"
+                 정답이 전부 "중단"이면 찍어도 맞히므로, 지금도 처방 중인 약을 같은 문장으로 묻는
+                 "복용 중" 질문을 같은 수만큼 섞는다 (2026-11-21). 생성 단계에서는 "continue" 후보로 따로 센다.
 - drug_switch  : 같은 계열로 바꾼 뒤 지금 먹는 약 이름       answer 예: "로사르탄"
 
 실행: python -m src.preprocess.generate_questions [--show P001]
@@ -42,29 +47,40 @@ QUESTIONS_PER_PATIENT = 3
 
 # 파일럿 30명 기준 개수. 환자 수가 바뀌면 같은 비율로 자동 조정한다 (scale_quota).
 # 비율 조정 (2026-11-19): 환자가 실제로 더 궁금해할 "끊은 약" 질문을 늘리고 현재 용량 질문을 줄였다.
+# 비율 조정 (2026-11-21): stop 정답 편향을 없애려고 "복용 중"(continue) 질문을 중단 질문과 같은 수로 넣고,
+#   총 90개를 유지하기 위해 용량·횟수 질문을 줄였다.
 # 약 교체(drug_switch)는 가상 환자 30명 기록에 10건뿐이라 10개가 최대다.
+# 키는 "후보 묶음" 이름이다. continue는 질문 파일에 question_type "stop"으로 저장된다 (QUESTION_TYPE_OF).
 QUESTION_QUOTA = {
-    "current_dose": 15,
-    "dose_history": 15,
-    "frequency": 20,
-    "stop": 30,
+    "current_dose": 10,
+    "dose_history": 12,
+    "frequency": 10,
+    "stop": 24,
+    "continue": 24,
     "drug_switch": 10,
 }
 
+# 후보 묶음 -> 질문 파일의 question_type
+QUESTION_TYPE_OF = {"continue": "stop"}
+
+STOP_ANSWER = "중단"
+CONTINUE_ANSWER = "복용 중"
+
 # 후보가 부족해 못 채운 개수를 넘겨받는 순서
-FALLBACK_ORDER = ["current_dose", "frequency", "dose_history", "stop", "drug_switch"]
+FALLBACK_ORDER = ["current_dose", "frequency", "dose_history", "stop", "continue", "drug_switch"]
 
 # 환자 말투 질문 템플릿. {drug}, {pdrug}에 약 이름이 들어가고 조사는 _josa()가 고른다.
 # 질문 문장에는 정답 값(용량 숫자, 날짜, 바꾼 약 이름)을 넣지 않는다.
+# 용량 질문에 단위를 넣지 않는다 ("몇 mg"이라고 물으면 정답이 50mcg인 약에서 질문이 틀린 정보를 준다).
 TEMPLATES = {
     "current_dose": [
-        "{drug} 지금 몇 mg 먹어야 해요?",
+        "{drug} 지금 한 번에 얼마나 먹어야 해요?",
         "{drug}(은)는 요즘 용량이 어떻게 돼요?",
         "제가 지금 먹는 {drug} 용량이 얼마예요?",
     ],
     "dose_history": [
-        "{drug} 용량 바뀌기 전에는 몇 mg 먹었어요?",
-        "{drug} 원래는 몇 mg이었어요?",
+        "{drug} 용량 바뀌기 전에는 얼마나 먹었어요?",
+        "{drug} 원래 용량은 얼마였어요?",
         "{drug} 바꾸기 전 용량이 얼마였죠?",
     ],
     "frequency": [
@@ -83,6 +99,11 @@ TEMPLATES = {
         "{pdrug} 말고 지금은 무슨 약 먹어요?",
     ],
 }
+# "복용 중" 질문은 중단 질문과 똑같은 문장을 쓴다. 문장만 보고 정답을 짐작할 수 없게 하기 위해서다.
+TEMPLATES["continue"] = TEMPLATES["stop"]
+
+# 용량 질문 검사용: 질문 문장에 용량 단위가 들어가면 안 된다
+_UNIT_IN_QUESTION = re.compile(r"\d|mg|mcg|μg|㎎|밀리그램|마이크로그램|그램|단위", re.IGNORECASE)
 
 
 # ===== 처방 이력 정리 =====
@@ -128,6 +149,77 @@ def evidence_spans(rx_ids: list[str], spans_by_rx: dict[str, list[dict]]) -> lis
             out.append({"document_id": s["document_id"], "start": s["start"], "end": s["end"],
                         "hard": bool(s["flags"])})
     return sorted(out, key=lambda x: (x["document_id"], x["start"]))
+
+
+def required_evidence_spans(pool: str, c: dict, spans_by_rx: dict, texts: dict,
+                            date_spans: dict[tuple[str, str], dict]) -> list[dict]:
+    """질문별 필수 근거: 이 질문에 답하는 데 꼭 필요한 문장만 형식별로 고른다.
+
+    처방 전체 근거(gold_evidence_spans)에는 질문과 상관없는 문장도 들어간다
+    (예: 이전 용량 질문인데 "1일 1회 복용은 그대로 유지한다."). 그래서 형식마다 아래를 모은다.
+      - value   : 정답 값이 적힌 문장 (용량 / 횟수 표현 / 중단 문장 / 새 약 이름 / 복용 중인 약 문장)
+      - drug    : value 문장에 약 이름이 없으면, 같은 처방에서 약 이름이 적힌 문장
+      - relation: 이전 용량 질문이면 현재 용량 문장, 약 교체 질문이면 교체 전 약 이름 문장
+                  (value 문장에 이미 같이 적혀 있으면 따로 넣지 않는다)
+      - date    : 그 처방이 나온 방문의 날짜 (data/gold/record_spans.jsonl의 date_spans)
+
+    입력: pool (후보 묶음 이름), c (후보 dict), spans_by_rx, texts,
+          date_spans ({(document_id, visit_id): {"start", "end"}})
+    출력: [{"document_id", "start", "end", "hard", "roles": [...]}, ...] (문서 id, 시작 위치 순)
+          hard는 gold_evidence_spans와 같은 규칙 (문장 flags가 있으면 true, 날짜는 false).
+    """
+    rid = c["gold_rx_ids"][0]
+    out: dict[tuple, dict] = {}
+
+    def add(doc, start, end, role, flags=()):
+        item = out.setdefault((doc, start, end), {"document_id": doc, "start": start, "end": end,
+                                                   "hard": False, "roles": set()})
+        item["hard"] = item["hard"] or bool(flags)
+        item["roles"].add(role)
+
+    for fmt in ("narrative", "table"):
+        spans = sorted((s for s in spans_by_rx[rid] if s["document_id"].endswith(fmt)), key=lambda s: s["start"])
+        if not spans:
+            raise ValueError(f"{rid}: {fmt} 근거 없음")
+        text = lambda s: texts[s["document_id"]][s["start"]:s["end"]]
+
+        if pool in ("current_dose", "dose_history"):
+            value = [s for s in spans if dose_in(text(s), c["answer"])]
+        elif pool == "frequency":
+            value = [s for s in spans if any(fe in text(s) for fe in s["freq_expr"])]
+        elif pool == "drug_switch":
+            value = [s for s in spans if c["drug"] in text(s)]
+        elif pool == "continue":
+            value = [s for s in spans if c["drug"] in text(s)] or spans
+        else:  # stop: 중단 처방의 문장은 "○○은 중단하였다." 같은 짧은 문장이라 전부 필요
+            value = spans
+        if not value:
+            raise ValueError(f"{rid} ({pool}): {fmt} 근거에서 정답 값 문장을 찾지 못함")
+        for s in value:
+            add(s["document_id"], s["start"], s["end"], "value", s["flags"])
+
+        def need(word, role):
+            """value 문장 어디에도 word가 없으면, 같은 처방의 다른 문장 중 word가 있는 첫 문장을 넣는다."""
+            if any(word in text(s) for s in value):
+                return
+            for s in spans:
+                if word in text(s):
+                    add(s["document_id"], s["start"], s["end"], role, s["flags"])
+                    return
+
+        need(c["drug"], "drug")
+        if pool == "dose_history" and not any(dose_in(text(s), c["cur_dose"]) for s in value):
+            for s in spans:  # "이전에는 20mg 복용하였다." 같은 문장만으로는 무엇에서 무엇으로 바뀌었는지 모름
+                if dose_in(text(s), c["cur_dose"]):
+                    add(s["document_id"], s["start"], s["end"], "relation", s["flags"])
+                    break
+        if pool == "drug_switch":
+            need(c["pdrug"], "relation")
+
+        d = date_spans[(spans[0]["document_id"], spans[0]["visit_id"])]
+        add(spans[0]["document_id"], d["start"], d["end"], "date")
+
+    return [{**v, "roles": sorted(v["roles"])} for _, v in sorted(out.items())]
 
 
 def span_text(rid: str, fmt: str, spans_by_rx: dict, texts: dict) -> str:
@@ -211,6 +303,7 @@ def candidates_for_patient(patient: dict, spans_by_rx: dict, texts: dict) -> dic
             cands["dose_history"].append({
                 "drug": rx["drug"], "key": rx["drug_id"],
                 "answer": normalize_dose_unit(prev["dose"]),
+                "cur_dose": rx["dose"],  # 필수 근거의 "관계" 문장(바뀐 뒤 용량)을 찾을 때 쓴다
                 "gold_rx_ids": [rx["rx_id"]],
                 # 바뀐 뒤 처방(현재 용량만 적힌 것) = 오답 유도
                 "distractor_rx_ids": [r["rx_id"] for r in full if r["date"] > rx["date"]],
@@ -222,11 +315,24 @@ def candidates_for_patient(patient: dict, spans_by_rx: dict, texts: dict) -> dic
             if rx["status"] == "stop":
                 cands["stop"].append({
                     "drug": rx["drug"], "key": rx["drug_id"],
-                    "answer": "중단",
+                    "answer": STOP_ANSWER,
                     "gold_rx_ids": [rx["rx_id"]],
                     # 중단 전까지 먹던 처방 = 오답 유도
                     "distractor_rx_ids": lineage[rx["rx_id"]][:-1],
                 })
+
+    # 4-1) 복용 중: 중단 질문과 같은 문장으로, 마지막 방문까지 계속 처방된 약을 묻는다.
+    #      이번 방문에 처음 나온 약은 "지금도 계속 먹어요?"라는 질문이 어색해서 뺀다 (이전 방문부터 이어진 약만).
+    #      같은 약의 이전 처방도 "복용 중"을 뒷받침하므로 오답 유도 처방은 없다.
+    for rx in active_at_last_visit(patient):
+        if len(lineage[rx["rx_id"]]) < 2:
+            continue
+        cands["continue"].append({
+            "drug": rx["drug"], "key": rx["drug_id"],
+            "answer": CONTINUE_ANSWER,
+            "gold_rx_ids": [rx["rx_id"]],
+            "distractor_rx_ids": [],
+        })
 
     # 5) 교체: 새 약이 마지막 방문까지 계속 복용 중일 때만 ("지금" 기준)
     active_ids = {rx["rx_id"] for rx in active_at_last_visit(patient)}
@@ -318,17 +424,19 @@ def assign(all_cands: dict[str, dict[str, list[dict]]], quota: dict[str, int],
     return chosen
 
 
-def make_question(pid: str, idx: int, t: str, c: dict, spans_by_rx: dict, rng: random.Random) -> dict:
-    """후보 하나를 docs/schemas.md 2장 형식의 질문 dict로 바꾼다."""
+def make_question(pid: str, idx: int, t: str, c: dict, spans_by_rx: dict, texts: dict,
+                  date_spans: dict, rng: random.Random) -> dict:
+    """후보 하나를 docs/schemas.md 2장 형식의 질문 dict로 바꾼다. t는 후보 묶음 이름."""
     text = _josa(rng.choice(TEMPLATES[t]).format(drug=c["drug"], pdrug=c.get("pdrug", "")))
     return {
         "qid": f"{pid}-Q{idx}",
         "patient_id": pid,
         "question": text,
-        "question_type": t,
+        "question_type": QUESTION_TYPE_OF.get(t, t),
         "answer": c["answer"],
         "gold_rx_ids": c["gold_rx_ids"],
         "gold_evidence_spans": evidence_spans(c["gold_rx_ids"], spans_by_rx),
+        "required_evidence_spans": required_evidence_spans(t, c, spans_by_rx, texts, date_spans),
         "distractor_rx_ids": c["distractor_rx_ids"],
     }
 
@@ -339,9 +447,12 @@ def generate_questions(patients: list[dict], record_spans: list[dict], records: 
     rng = random.Random(seed)
     texts = {r["document_id"]: r["text"] for r in records}
     spans_by_rx: dict[str, list[dict]] = defaultdict(list)
+    date_spans: dict[tuple[str, str], dict] = {}
     for doc in record_spans:
         for s in doc["spans"]:
             spans_by_rx[s["rx_id"]].append({**s, "document_id": doc["document_id"]})
+        for d in doc["date_spans"]:
+            date_spans[(doc["document_id"], d["visit_id"])] = d
 
     all_cands = {p["patient_id"]: candidates_for_patient(p, spans_by_rx, texts) for p in patients}
     chosen = assign(all_cands, scale_quota(len(patients)), rng)
@@ -352,7 +463,7 @@ def generate_questions(patients: list[dict], record_spans: list[dict], records: 
         pid = p["patient_id"]
         items = sorted(chosen[pid], key=lambda x: type_order.index(x[0]))
         for i, (t, c) in enumerate(items, start=1):
-            questions.append(make_question(pid, i, t, c, spans_by_rx, rng))
+            questions.append(make_question(pid, i, t, c, spans_by_rx, texts, date_spans, rng))
     return questions
 
 
@@ -371,17 +482,35 @@ def validate_questions(questions: list[dict], patients: list[dict], records: lis
         docs = {s["document_id"].rsplit("-", 1)[1] for s in q["gold_evidence_spans"]}
         if docs != {"narrative", "table"}:
             errors.append(f"{qid}: 서술형·표형 근거가 모두 있어야 함 ({docs})")
-        for s in q["gold_evidence_spans"]:
+        for s in q["gold_evidence_spans"] + q["required_evidence_spans"]:
             if not texts[s["document_id"]][s["start"]:s["end"]].strip():
                 errors.append(f"{qid}: 빈 근거 위치 {s}")
-        if q["answer"] != "중단" and q["answer"] in q["question"]:
+        # 필수 근거: 형식마다 정답 값 문장과 날짜가 있어야 하고, 날짜 외에는 처방 전체 근거 안에 있어야 한다
+        full = {(s["document_id"], s["start"], s["end"]) for s in q["gold_evidence_spans"]}
+        for fmt in ("narrative", "table"):
+            req = [s for s in q["required_evidence_spans"] if s["document_id"].endswith(fmt)]
+            roles = {r for s in req for r in s["roles"]}
+            if not {"value", "date"} <= roles:
+                errors.append(f"{qid}: {fmt} 필수 근거에 정답 값·날짜가 모두 있어야 함 ({sorted(roles)})")
+            for s in req:
+                if s["roles"] != ["date"] and (s["document_id"], s["start"], s["end"]) not in full:
+                    errors.append(f"{qid}: 필수 근거가 처방 전체 근거 밖에 있음 {s}")
+        if q["answer"] not in (STOP_ANSWER, CONTINUE_ANSWER) and q["answer"] in q["question"]:
             errors.append(f"{qid}: 질문에 정답 노출")
-        if q["question_type"] in ("current_dose", "dose_history") and normalize_dose_unit(q["answer"]) != q["answer"]:
-            errors.append(f"{qid}: 용량 정답 정규화 안 됨")
+        if q["question_type"] in ("current_dose", "dose_history"):
+            if normalize_dose_unit(q["answer"]) != q["answer"]:
+                errors.append(f"{qid}: 용량 정답 정규화 안 됨")
+            if _UNIT_IN_QUESTION.search(q["question"]):
+                errors.append(f"{qid}: 용량 질문에 단위·숫자가 들어감 ({q['question']})")
         if q["question_type"] == "frequency" and normalize_frequency(q["answer"]) != q["answer"]:
             errors.append(f"{qid}: 횟수 정답 정규화 안 됨")
+        if q["question_type"] == "stop" and q["answer"] not in (STOP_ANSWER, CONTINUE_ANSWER):
+            errors.append(f"{qid}: stop 질문 정답은 '{STOP_ANSWER}' 또는 '{CONTINUE_ANSWER}'")
         if set(q["gold_rx_ids"]) & set(q["distractor_rx_ids"]):
             errors.append(f"{qid}: 정답 처방과 오답 처방이 겹침")
+    stop_answers = Counter(q["answer"] for q in questions if q["question_type"] == "stop")
+    if stop_answers and len(stop_answers) < 2:
+        errors.append(f"stop 질문 정답이 한 종류뿐 ({dict(stop_answers)}) — 찍어도 맞히는 유형이 됨")
     if errors:
         raise ValueError("질문 검사 실패:\n" + "\n".join(errors))
 
@@ -390,14 +519,23 @@ def summarize(questions: list[dict]) -> str:
     """유형별 개수와 hard 개수 요약."""
     lines = [f"질문 {len(questions)}개"]
     by_type = Counter(q["question_type"] for q in questions)
-    lines.append("유형별: " + ", ".join(f"{t}={by_type[t]}" for t in QUESTION_QUOTA))
+    lines.append("유형별: " + ", ".join(f"{t}={by_type[t]}" for t in dict.fromkeys(
+        QUESTION_TYPE_OF.get(t, t) for t in QUESTION_QUOTA)))
+    stop_answers = Counter(q["answer"] for q in questions if q["question_type"] == "stop")
+    lines.append("stop 정답: " + ", ".join(f"{a}={n}" for a, n in stop_answers.items()))
     for fmt in ("narrative", "table"):
         hard = sum(1 for q in questions
-                   if any(s["hard"] for s in q["gold_evidence_spans"] if s["document_id"].endswith(fmt)))
-        lines.append(f"{fmt} 어려운 평가셋(그 형식 근거 중 hard 1개 이상): {hard}개")
+                   if any(s["hard"] for s in q["required_evidence_spans"] if s["document_id"].endswith(fmt)))
+        hard_full = sum(1 for q in questions
+                        if any(s["hard"] for s in q["gold_evidence_spans"] if s["document_id"].endswith(fmt)))
+        lines.append(f"{fmt} 어려운 평가셋(필수 근거 중 hard 1개 이상): {hard}개 (처방 전체 근거 기준이면 {hard_full}개)")
     multi = sum(1 for q in questions
-                if sum(1 for s in q["gold_evidence_spans"] if s["document_id"].endswith("narrative")) > 1)
-    lines.append(f"서술형 근거가 2문장 이상인 질문: {multi}개")
+                if sum(1 for s in q["required_evidence_spans"]
+                       if s["document_id"].endswith("narrative") and s["roles"] != ["date"]) > 1)
+    lines.append(f"서술형 필수 근거가 (날짜 빼고) 2문장 이상인 질문: {multi}개")
+    dropped = sum(len([s for s in q["gold_evidence_spans"]]) - len(
+        [s for s in q["required_evidence_spans"] if s["roles"] != ["date"]]) for q in questions)
+    lines.append(f"처방 전체 근거 중 필수 근거에서 빠진 문장: 총 {dropped}개")
     lines.append(f"오답 유도 처방이 없는 질문: {sum(1 for q in questions if not q['distractor_rx_ids'])}개")
     return "\n".join(lines)
 
@@ -427,9 +565,17 @@ def main() -> None:
     for q in questions:
         if q["patient_id"] in args.show:
             print(f"\n[{q['qid']}] ({q['question_type']}) {q['question']}  →  {q['answer']}")
-            for s in q["gold_evidence_spans"]:
+            req = {(s["document_id"], s["start"], s["end"]): s["roles"] for s in q["required_evidence_spans"]}
+            shown = set()
+            for s in sorted(q["gold_evidence_spans"] + q["required_evidence_spans"],
+                            key=lambda s: (s["document_id"], s["start"])):
+                pos = (s["document_id"], s["start"], s["end"])
+                if pos in shown:
+                    continue
+                shown.add(pos)
                 mark = " (hard)" if s["hard"] else ""
-                print(f"   {s['document_id']}{mark}: {texts[s['document_id']][s['start']:s['end']]!r}")
+                need = f" [필수: {','.join(req[pos])}]" if pos in req else ""
+                print(f"   {s['document_id']}{mark}{need}: {texts[s['document_id']][s['start']:s['end']]!r}")
 
 
 if __name__ == "__main__":
