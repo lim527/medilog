@@ -205,7 +205,8 @@ def evaluate_retrieval(questions: list[dict[str, Any]],
                        search_fn: Callable[[dict[str, Any], int], list[dict[str, Any]]],
                        top_k_candidates: list[int],
                        fmt: str,
-                       rx_spans: dict[str, list[dict[str, Any]]]) -> dict[str, Any]:
+                       rx_spans: dict[str, list[dict[str, Any]]],
+                       chunk_method: str) -> dict[str, Any]:
     """한 청킹 방법 × 한 형식에 대해 모든 질문의 검색 지표를 계산.
 
     입력:
@@ -216,7 +217,11 @@ def evaluate_retrieval(questions: list[dict[str, Any]],
         top_k_candidates: 평가할 K 목록 (예: [1, 3, 5])
         fmt: "narrative" 또는 "table"
         rx_spans: load_rx_spans 결과
+        chunk_method: 실행 설정값 그대로의 청킹 방법 이름 (예: "fixed_256", "rule_based").
+                      청크에서 읽지 않는다. 검색 결과가 0개여도 행에 값이 남아야 하기 때문 (역할3과 합의).
     출력: {"rows": 질문×K 단위 결과 리스트 (results CSV 한 줄씩),
+           각 행의 (qid, chunk_method, doc_format, k)가 생성 답변 파일과 짝을 맞추는 키다.
+           retrieved_chunk_ids는 검색 순위 순서의 목록 (결과가 없으면 []). CSV로 쓸 때 ";"로 이어 붙인다.
            "summary": {K: {"all": 지표 평균, "hard": 어려운 평가셋 평균, "n", "n_hard"}}}
     """
     rows = []
@@ -226,17 +231,19 @@ def evaluate_retrieval(questions: list[dict[str, Any]],
         hard = is_hard_question(q, fmt)
         for k in sorted(top_k_candidates):
             top = retrieved[:k]
-            methods = {c["chunk_method"] for c in top}
+            other = {c["chunk_method"] for c in top} - {chunk_method}
+            if other:
+                raise ValueError(f"{q['qid']}: 검색 청크의 chunk_method {sorted(other)}가 실행 설정 {chunk_method!r}와 다름")
             rows.append({
                 "qid": q["qid"],
                 "patient_id": q["patient_id"],
                 "question_type": q["question_type"],
-                "chunk_method": ";".join(sorted(methods)),
+                "chunk_method": chunk_method,
                 "doc_format": fmt,
                 "k": k,
                 "hard": int(hard),
                 "has_distractor": int(bool(q["distractor_rx_ids"])),
-                "retrieved_chunk_ids": ";".join(c["chunk_id"] for c in top),
+                "retrieved_chunk_ids": [c["chunk_id"] for c in top],
                 "retrieved_token_count": compute_retrieved_context_token_count(top),
                 "evidence_recall": int(compute_recall_at_k(top, q, k, fmt)),
                 "relation_complete": int(compute_relation_completeness(top, q, fmt)),

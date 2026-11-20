@@ -298,29 +298,57 @@ def is_mislink_confirmed(predicted_answer: str, question: dict[str, Any], patien
 # 전체 집계
 # ---------------------------------------------------------------------------
 
+# 생성 답변 파일 한 줄을 구분하는 키 (역할3과 합의, 2026-11-21, docs/schemas.md 4장)
+# 같은 질문이라도 청킹 방법·문서 형식·K에 따라 검색 결과와 답변이 달라지므로 qid 하나로는 구분이 안 된다.
+CONDITION_KEYS = ("chunk_method", "doc_format", "k")
+ANSWER_KEYS = ("qid",) + CONDITION_KEYS
+
+
+def _condition(row: dict[str, Any]) -> tuple:
+    return tuple(row[k] for k in CONDITION_KEYS)
+
+
 def _pair(questions: list[dict[str, Any]], generated_answers: list[dict[str, Any]]):
-    """질문과 생성 답변을 짝짓는다. 답변에 qid가 있으면 qid로, 없으면 순서로 (질문 문장 일치 확인)."""
-    if generated_answers and "qid" in generated_answers[0]:
-        by_qid = {a["qid"]: a for a in generated_answers}
-        missing = [q["qid"] for q in questions if q["qid"] not in by_qid]
+    """질문과 생성 답변을 (qid, chunk_method, doc_format, k) 키로 짝짓는다.
+
+    - 모든 답변 줄에 키 4개가 있어야 한다 (chunk_method는 청크에서 읽지 않고 실행 설정값을 적는다).
+    - 같은 키가 두 번 나오면 에러 (예전처럼 조용히 덮어쓰지 않게).
+    - 실험 조건(chunk_method, doc_format, k)마다 모든 질문의 답변이 있어야 한다. 빠지면 에러.
+    - retrieved_chunk_ids는 검색 순위 순서의 목록이어야 한다 (결과가 없으면 빈 목록 []).
+    출력: [(질문 dict, 답변 dict), ...]  조건 순서 → 질문 순서
+    """
+    q_by_id = {q["qid"]: q for q in questions}
+    by_key: dict[tuple, dict[str, Any]] = {}
+    for i, a in enumerate(generated_answers):
+        missing = [k for k in ANSWER_KEYS if k not in a]
         if missing:
-            raise ValueError(f"생성 답변이 없는 질문: {missing[:5]} 등 {len(missing)}개")
-        return [(q, by_qid[q["qid"]]) for q in questions]
-    if len(questions) != len(generated_answers):
-        raise ValueError(f"질문 {len(questions)}개, 답변 {len(generated_answers)}개로 수가 다름")
-    for q, a in zip(questions, generated_answers):
-        if "question" in a and a["question"] != q["question"]:
-            raise ValueError(f"{q['qid']}: 질문 순서가 어긋남")
-    return list(zip(questions, generated_answers))
+            raise ValueError(f"생성 답변 {i}번째 줄에 키가 없음: {missing} (필요한 키: {list(ANSWER_KEYS)})")
+        if a["qid"] not in q_by_id:
+            raise ValueError(f"생성 답변 {i}번째 줄: 질문 파일에 없는 qid {a['qid']!r}")
+        ids = a.get("retrieved_chunk_ids")
+        if ids is not None and not isinstance(ids, list):
+            raise ValueError(f"{a['qid']}: retrieved_chunk_ids는 목록이어야 함 (결과가 없으면 [])")
+        key = tuple(a[k] for k in ANSWER_KEYS)
+        if key in by_key:
+            raise ValueError(f"같은 키의 답변이 두 번 있음: {dict(zip(ANSWER_KEYS, key))}")
+        by_key[key] = a
+
+    conditions = list(dict.fromkeys(_condition(a) for a in generated_answers))
+    pairs = []
+    for cond in conditions:
+        lacking = [q["qid"] for q in questions if (q["qid"],) + cond not in by_key]
+        if lacking:
+            raise ValueError(f"조건 {dict(zip(CONDITION_KEYS, cond))}에 답변이 없는 질문: "
+                             f"{lacking[:5]} 등 {len(lacking)}개")
+        pairs.extend((q, by_key[(q["qid"],) + cond]) for q in questions)
+    return pairs
 
 
 def _retrieved_chunks(answer: dict[str, Any], chunks_by_id: dict[str, dict[str, Any]] | None):
-    """답변 행의 retrieved_chunk_ids(목록 또는 ";" 문자열)를 청크 dict 목록으로. 정보가 없으면 None."""
+    """답변 행의 retrieved_chunk_ids(검색 순위 순서 목록)를 청크 dict 목록으로. 정보가 없으면 None."""
     ids = answer.get("retrieved_chunk_ids")
     if chunks_by_id is None or ids is None:
         return None
-    if isinstance(ids, str):
-        ids = [i for i in ids.split(";") if i]
     return [chunks_by_id[i] for i in ids]
 
 
@@ -328,21 +356,21 @@ def evaluate_answers(questions: list[dict[str, Any]], generated_answers: list[di
                      drug_names: list[str], patients_by_id: dict[str, dict[str, Any]],
                      chunks_by_id: dict[str, dict[str, Any]] | None = None,
                      rx_spans: dict[str, list[dict[str, Any]]] | None = None) -> dict[str, Any]:
-    """전체 질문셋의 답변 정확도·오연결을 집계.
+    """전체 질문셋의 답변 정확도·오연결을 실험 조건별로 집계.
 
     입력:
         questions: 평가 질문 리스트
-        generated_answers: generate_answer 결과 리스트 ({"answer", ...}, qid가 있으면 qid로 매칭).
-                           retrieved_chunk_ids가 있으면 오연결(확정) 판정에 쓴다.
+        generated_answers: 생성 답변 파일(jsonl) 줄 목록. 한 줄 형식 (docs/schemas.md 4장):
+            {"qid", "chunk_method", "doc_format", "k", "retrieved_chunk_ids": [...], "answer"}
         drug_names: load_drug_names 결과
         patients_by_id: {patient_id: 환자 dict}
         chunks_by_id: {chunk_id: 청크 dict}. rx_spans와 함께 주면 mislink_confirmed를 계산한다
         rx_spans: evaluate_retrieval.load_rx_spans(record_spans) 결과
-    출력: {"rows": [{"qid", "question_type", "generated_answer", "answer_match", "answer_correct",
-                     "abstained", "has_distractor", "mislink_error", "mislink_confirmed"}, ...],
-           "summary": {"n", "accuracy", "lenient_accuracy", "abstain_rate", "n_with_distractor",
-                       "mislink_rate", "mislink_rate_among_wrong", "mislink_confirmed_rate",
-                       "by_question_type": {...}, "by_answer": {...}}}
+    출력: {"rows": [{"qid", "chunk_method", "doc_format", "k", "question_type", "gold_answer",
+                     "generated_answer", "answer_match", "answer_correct", "abstained",
+                     "has_distractor", "mislink_error", "mislink_confirmed"}, ...],
+           "summary": {"chunk_method|doc_format|k": {"n", "accuracy", ..., "by_question_type", "by_answer"}}}
+          조건이 다르면 같은 질문이라도 다른 실험이므로, 요약은 조건별로만 낸다.
     """
     rows = []
     for q, a in _pair(questions, generated_answers):
@@ -355,6 +383,9 @@ def evaluate_answers(questions: list[dict[str, Any]], generated_answers: list[di
             confirmed = int(is_mislink_confirmed(pred, q, patient, chunks, rx_spans, drug_names))
         rows.append({
             "qid": q["qid"],
+            "chunk_method": a["chunk_method"],
+            "doc_format": a["doc_format"],
+            "k": a["k"],
             "question_type": q["question_type"],
             "gold_answer": q["answer"],
             "generated_answer": pred,
@@ -367,6 +398,24 @@ def evaluate_answers(questions: list[dict[str, Any]], generated_answers: list[di
             "mislink_confirmed": confirmed,
         })
     return {"rows": rows, "summary": summarize_answer_rows(rows)}
+
+
+def join_with_retrieval(retrieval_rows: list[dict[str, Any]],
+                        answer_rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """검색 평가 행(evaluate_retrieval)과 답변 평가 행(evaluate_answers)을 (qid, chunk_method, doc_format, k)로
+    합쳐 results CSV 한 줄씩을 만든다 (docs/schemas.md 4장). 짝이 없는 행이 있으면 에러."""
+    by_key = {tuple(r[k] for k in ANSWER_KEYS): r for r in answer_rows}
+    out, seen = [], set()
+    for r in retrieval_rows:
+        key = tuple(r[k] for k in ANSWER_KEYS)
+        if key not in by_key:
+            raise ValueError(f"답변 평가 결과가 없는 검색 결과: {dict(zip(ANSWER_KEYS, key))}")
+        seen.add(key)
+        out.append({**r, **{k: v for k, v in by_key[key].items() if k not in ANSWER_KEYS}})
+    extra = set(by_key) - seen
+    if extra:
+        raise ValueError(f"검색 평가 결과가 없는 답변: {len(extra)}개 (예: {dict(zip(ANSWER_KEYS, next(iter(extra))))})")
+    return out
 
 
 def _stats(rs: list[dict[str, Any]]) -> dict[str, Any]:
@@ -386,8 +435,8 @@ def _stats(rs: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
-def summarize_answer_rows(rows: list[dict[str, Any]]) -> dict[str, Any]:
-    """전체·질문 유형별·정답별 요약. stop 유형은 정답(중단/복용 중)별로도 따로 본다
+def _summary_one(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """한 실험 조건의 요약: 전체·질문 유형별·정답별. stop 유형은 정답(중단/복용 중)별로도 따로 본다
     (한쪽으로만 찍는 모델은 유형 전체 정확도가 50% 근처로 나오고, 정답별로 보면 바로 드러난다)."""
     by_type: dict[str, list] = defaultdict(list)
     by_answer: dict[str, list] = defaultdict(list)
@@ -401,9 +450,25 @@ def summarize_answer_rows(rows: list[dict[str, Any]]) -> dict[str, Any]:
     return out
 
 
+def condition_name(row: dict[str, Any]) -> str:
+    """요약 dict의 키: "rule_based|narrative|5" 형식."""
+    return "|".join(str(v) for v in _condition(row))
+
+
+def summarize_answer_rows(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """실험 조건(chunk_method, doc_format, k)별 요약. {"rule_based|narrative|5": {...}, ...}"""
+    by_cond: dict[str, list] = defaultdict(list)
+    for r in rows:
+        by_cond[condition_name(r)].append(r)
+    return {c: _summary_one(rs) for c, rs in by_cond.items()}
+
+
 def compute_mislink_error_rate(questions: list[dict[str, Any]], generated_answers: list[dict[str, Any]],
                                patients_by_id: dict[str, dict[str, Any]], drug_names: list[str]) -> float | None:
-    """오연결 오류 비율 (0.0 ~ 1.0). distractor가 있는 질문만 분모로 쓴다. 그런 질문이 없으면 None."""
+    """오연결 오류 비율 (0.0 ~ 1.0). distractor가 있는 질문만 분모로 쓴다. 그런 질문이 없으면 None.
+    generated_answers에는 한 실험 조건의 답변만 넣는다 (여러 조건이면 evaluate_answers의 조건별 요약을 쓸 것)."""
+    if len({_condition(a) for a in generated_answers}) > 1:
+        raise ValueError("실험 조건이 여러 개 섞여 있음. 조건별 요약은 evaluate_answers()의 summary를 쓸 것")
     pairs = [(q, a) for q, a in _pair(questions, generated_answers) if q["distractor_rx_ids"]]
     if not pairs:
         return None

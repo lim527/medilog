@@ -190,15 +190,30 @@ Fixed-size, Structure-aware, Simple Rule(R0), 규칙 기반(B안), 학습 기반
 
 ## 4. 평가 결과 CSV (`results/`)
 
-청킹 방법(`chunk_method`)별 검색/답변 평가 결과를 질문(`qid`) 단위로 한 줄씩 기록하는 CSV.
-`src/evaluation/evaluate_retrieval.py`, `evaluate_answers.py`의 출력을 모아서 만든다.
+검색/답변 평가 결과를 **(`qid`, `chunk_method`, `doc_format`, `k`)** 단위로 한 줄씩 기록하는 CSV.
+같은 질문이라도 청킹 방법·문서 형식·K에 따라 검색 결과와 답변이 달라지므로 이 4개를 함께 키로 쓴다 (역할3과 합의, 2026-11-21).
+`src/evaluation/evaluate_retrieval.py`의 행과 `evaluate_answers.py`의 행을 `join_with_retrieval()`로 이 4개 키로 합쳐서 만든다.
+
+### 생성 답변 파일 (역할3 RAG 출력 → 역할2 답변 평가 입력)
+
+jsonl 한 줄 = 한 질문 × 한 실험 조건.
+
+```json
+{"qid": "P001-Q1", "chunk_method": "rule_based", "doc_format": "narrative", "k": 5,
+ "retrieved_chunk_ids": ["C012", "C003", "C027", "C030", "C001"], "answer": "160mg입니다."}
+```
+
+- `chunk_method`: `configs/default.yaml`의 방법 이름. fixed는 크기까지 붙인다 (`fixed_256`). **청크에서 읽지 않고 실행 설정값을 그대로 적는다** (검색 결과가 0개여도 값이 남아야 하므로).
+- `doc_format`: `narrative` / `table`. `k`: 정수 (1, 3, 5).
+- `retrieved_chunk_ids`: 검색 순위 순서의 목록. 결과가 없으면 빈 목록 `[]`. 오연결(확정) 판정과 오류 분석에 쓴다.
+- 평가 코드 검사: 키 4개가 없거나, 같은 키가 두 번 나오거나, 어떤 조건에서 빠진 질문이 있거나, `retrieved_chunk_ids`가 목록이 아니면 에러.
 
 | 필드 | 설명 |
 | --- | --- |
 | `qid` | 평가 질문 id (평가 질문 스키마의 `qid`) |
 | `patient_id` | 환자 id |
-| `chunk_method` | 이 행이 어떤 청킹 방법의 결과인지 (`fixed_256`, `structure_aware`, `simple_rule`, `rule_based`, `learned` 등) |
-| `retrieved_chunk_ids` | 검색된 Top-K 청크 id 목록 (예: `"C001;C004;C010"`, `;`로 구분) |
+| `chunk_method` | 이 행이 어떤 청킹 방법의 결과인지 (`fixed_256`, `structure_aware`, `simple_rule`, `rule_based`, `learned` 등). 실행 설정값 그대로 |
+| `retrieved_chunk_ids` | 검색된 Top-K 청크 id 목록, 검색 순위 순서 (평가 코드에서는 목록, CSV로 쓸 때 `"C001;C004;C010"`처럼 `;`로 이어 붙임. 결과 없으면 빈 값) |
 | `retrieved_token_count` | 검색된 Top-K 청크 전체의 토큰 수 합 (`compute_retrieved_context_token_count` 결과) |
 | `evidence_recall` | 필수 근거 중 정답 값 문장(`roles`에 `value`)이 검색 결과에 하나라도 포함되면 1, 아니면 0 (`compute_recall_at_k`의 질문 단위 값) |
 | `relation_complete` | 관계 완전성: 필수 근거(`required_evidence_spans`)가 전부 포함되면 1, 아니면 0 (`compute_relation_completeness`) |

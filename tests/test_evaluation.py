@@ -15,9 +15,11 @@ import pytest
 
 from src.evaluation.evaluate_answers import (
     CONTINUE, STOP, UNKNOWN, evaluate_answers, extract_status, is_mislink_confirmed,
-    is_mislink_error, match_answer,
+    is_mislink_error, join_with_retrieval, match_answer,
 )
-from src.evaluation.evaluate_retrieval import compute_recall_at_k, compute_relation_completeness
+from src.evaluation.evaluate_retrieval import (
+    compute_recall_at_k, compute_relation_completeness, evaluate_retrieval,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -140,14 +142,72 @@ def test_mislink_confirmed_needs_retrieved_distractor():
     assert not is_mislink_confirmed("500mg입니다.", Q_DOSE, PATIENT, miss, rx_spans, DRUGS)
 
 
+COND = {"chunk_method": "rule_based", "doc_format": "narrative", "k": 5}
+
+
 def test_mislink_rate_uses_distractor_questions_only():
     qs = [{**q, "patient_id": "PX", "question_type": t}
           for q, t in [(Q_DOSE, "current_dose"), (Q_CONT, "stop")]]
-    answers = [{"qid": "PX-Q1", "answer": "500mg"}, {"qid": "PX-Q4", "answer": "중단되었습니다."}]
-    s = evaluate_answers(qs, answers, DRUGS, {"PX": PATIENT})["summary"]
+    answers = [{**COND, "qid": "PX-Q1", "retrieved_chunk_ids": [], "answer": "500mg"},
+               {**COND, "qid": "PX-Q4", "retrieved_chunk_ids": [], "answer": "중단되었습니다."}]
+    s = evaluate_answers(qs, answers, DRUGS, {"PX": PATIENT})["summary"]["rule_based|narrative|5"]
     assert s["n_with_distractor"] == 1
     assert s["mislink_rate"] == 1.0
     assert s["by_answer"][CONTINUE]["accuracy"] == 0.0
+
+
+# ---------------------------------------------------------------------------
+# 6. 생성 답변 파일 형식: (qid, chunk_method, doc_format, k) 키
+# ---------------------------------------------------------------------------
+
+QS = [{**Q_DOSE, "patient_id": "PX", "question_type": "current_dose"},
+      {**Q_CONT, "patient_id": "PX", "question_type": "stop"}]
+
+
+def _ans(qid, answer, **cond):
+    return {**COND, **cond, "qid": qid, "retrieved_chunk_ids": [], "answer": answer}
+
+
+def test_answers_kept_per_condition():
+    # 같은 질문이라도 조건이 다르면 따로 채점 (예전에는 qid로만 묶어 마지막 것만 남았음)
+    answers = [_ans("PX-Q1", "1000mg"), _ans("PX-Q4", "계속 드세요"),
+               _ans("PX-Q1", "500mg", k=1), _ans("PX-Q4", "계속 드세요", k=1)]
+    out = evaluate_answers(QS, answers, DRUGS, {"PX": PATIENT})
+    assert len(out["rows"]) == 4
+    assert out["summary"]["rule_based|narrative|5"]["accuracy"] == 1.0
+    assert out["summary"]["rule_based|narrative|1"]["accuracy"] == 0.5
+
+
+def test_duplicate_key_is_error():
+    with pytest.raises(ValueError, match="두 번"):
+        evaluate_answers(QS, [_ans("PX-Q1", "1000mg"), _ans("PX-Q1", "500mg"), _ans("PX-Q4", "계속")],
+                         DRUGS, {"PX": PATIENT})
+
+
+def test_missing_key_or_question_is_error():
+    with pytest.raises(ValueError, match="키가 없음"):
+        evaluate_answers(QS, [{"qid": "PX-Q1", "answer": "1000mg"}], DRUGS, {"PX": PATIENT})
+    with pytest.raises(ValueError, match="답변이 없는 질문"):
+        evaluate_answers(QS, [_ans("PX-Q1", "1000mg")], DRUGS, {"PX": PATIENT})
+
+
+def test_retrieved_ids_must_be_list():
+    bad = [{**_ans("PX-Q1", "1000mg"), "retrieved_chunk_ids": "C1;C2"}, _ans("PX-Q4", "계속")]
+    with pytest.raises(ValueError, match="목록"):
+        evaluate_answers(QS, bad, DRUGS, {"PX": PATIENT})
+
+
+def test_retrieval_zero_results_keeps_chunk_method_and_joins():
+    q = {"qid": "PX-Q1", "patient_id": "PX", "question_type": "current_dose", "distractor_rx_ids": [],
+         "gold_evidence_spans": [{"document_id": "PX-narrative", "start": 0, "end": 5, "hard": False}],
+         "required_evidence_spans": [{"document_id": "PX-narrative", "start": 0, "end": 5, "hard": False,
+                                      "roles": ["value"]}]}
+    r = evaluate_retrieval([q], lambda q, k: [], [5], "narrative", {}, chunk_method="rule_based")["rows"][0]
+    assert r["chunk_method"] == "rule_based" and r["retrieved_chunk_ids"] == [] and r["evidence_recall"] == 0
+    a = evaluate_answers([{**Q_DOSE, "patient_id": "PX", "question_type": "current_dose"}],
+                         [_ans("PX-Q1", "1000mg")], DRUGS, {"PX": PATIENT})["rows"]
+    joined = join_with_retrieval([r], a)
+    assert joined[0]["answer_correct"] == 1 and joined[0]["evidence_recall"] == 0
 
 
 # ---------------------------------------------------------------------------
