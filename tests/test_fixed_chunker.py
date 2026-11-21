@@ -191,6 +191,9 @@ def test_chunk_boundary():
 
     print("청크 경계 검증: 통과")
 
+def test_fixed_chunker():
+    main()
+
 if __name__ == "__main__":
     main()
     test_overlap()
