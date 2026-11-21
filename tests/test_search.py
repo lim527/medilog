@@ -453,3 +453,68 @@ def test_search_returns_available_chunks_when_k_is_larger():
 
     # 유사도 내림차순 확인
     assert results[0]["score"] >= results[1]["score"]
+
+
+def test_search_filters_narrative_and_patient():
+    """narrative 검색에서 다른 환자와 table 청크가 제외되는지 확인한다."""
+
+    vectors = np.array(
+        [
+            [1.0, 0.0],
+            [0.9, 0.1],
+            [0.8, 0.2],
+            [0.7, 0.3],
+        ],
+        dtype=np.float32,
+    )
+
+    index = faiss.IndexFlatIP(2)
+    index.add(vectors)
+
+    chunks = [
+        {
+            "chunk_id": "chunk_1",
+            "patient_id": "P001",
+            "document_id": "P001-table",
+        },
+        {
+            "chunk_id": "chunk_2",
+            "patient_id": "P002",
+            "document_id": "P002-narrative",
+        },
+        {
+            "chunk_id": "chunk_3",
+            "patient_id": "P001",
+            "document_id": "P001-narrative",
+        },
+        {
+            "chunk_id": "chunk_4",
+            "patient_id": "P001",
+            "document_id": "P001-visit02-narrative",
+        },
+    ]
+
+    query_embedding = np.array([[1.0, 0.0]], dtype=np.float32)
+
+    results = search_top_k(
+        query_embedding=query_embedding,
+        index=index,
+        chunks=chunks,
+        top_k=3,
+        patient_id="P001",
+        doc_format="narrative",
+    )
+
+    # P001 환자의 narrative 청크 2개만 반환되어야 한다.
+    assert len(results) == 2
+
+    assert [result["chunk_id"] for result in results] == [
+        "chunk_3",
+        "chunk_4",
+    ]
+
+    assert all(result["patient_id"] == "P001" for result in results)
+    assert all(
+        result["document_id"].endswith("-narrative")
+        for result in results
+    )
