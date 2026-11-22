@@ -1,0 +1,467 @@
+"""검색 평가 실행 모듈의 테스트."""
+
+from unittest.mock import Mock, call
+
+import pytest
+from src.evaluation import run_evaluation
+
+
+def test_create_search_fn_passes_correct_arguments(monkeypatch):
+    """평가용 검색 함수가 질문과 환자 정보를 올바르게 전달하는지 확인한다."""
+
+    # 실제 검색 대신 사용할 가짜 검색 함수
+    mock_search = Mock(return_value=[{"chunk_id": "C001"}])
+    monkeypatch.setattr(run_evaluation, "search", mock_search)
+
+    # 모델, 인덱스, 청크는 실제로 불러오지 않는다.
+    model = object()
+    index = object()
+    chunks = []
+
+    # 평가용 검색 함수 생성
+    search_fn = run_evaluation.create_search_fn(model, index, chunks)
+
+    # 평가 질문 (정답 필드는 검색에 사용하지 않아야 한다.)
+    question = {
+        "qid": "P001-Q1",
+        "question": "이 약은 하루에 몇 번 복용해야 하나요?",
+        "patient_id": "P001",
+        "answer": "하루 2번",
+    }
+
+    # 검색 실행
+    results = search_fn(question, 3)
+
+    # 검색 함수에 전달된 인자 검증
+    mock_search.assert_called_once_with(
+        query=question["question"],
+        model=model,
+        index=index,
+        chunks=chunks,
+        top_k=3,
+        patient_id="P001",
+        doc_format="table",
+    )
+
+    # 검색 결과가 그대로 반환되는지 확인
+    assert results == [{"chunk_id": "C001"}]
+
+
+def test_create_search_fn_with_narrative(monkeypatch):
+    """narrative 문서 형식이 검색 함수에 올바르게 전달되는지 확인한다."""
+
+    # 실제 검색 대신 사용할 가짜 검색 함수
+    mock_search = Mock(return_value=[{"chunk_id": "C002"}])
+    monkeypatch.setattr(run_evaluation, "search", mock_search)
+
+    # 테스트용 모델, 인덱스, 청크
+    model = object()
+    index = object()
+    chunks = []
+
+    # narrative 문서 형식으로 검색 함수 생성
+    search_fn = run_evaluation.create_search_fn(
+        model, index, chunks, doc_format="narrative"
+    )
+
+    # 테스트용 질문
+    question = {
+        "qid": "P001-Q2",
+        "question": "현재 복용 중인 약은 무엇인가요?",
+        "patient_id": "P001",
+    }
+
+    # 검색 실행
+    results = search_fn(question, 3)
+
+    # narrative 형식으로 검색했는지 확인
+    mock_search.assert_called_once_with(
+        query=question["question"],
+        model=model,
+        index=index,
+        chunks=chunks,
+        top_k=3,
+        patient_id="P001",
+        doc_format="narrative",
+    )
+
+    # 검색 결과 확인
+    assert results == [{"chunk_id": "C002"}]
+
+
+def test_load_search_index(monkeypatch, tmp_path):
+    """FAISS 인덱스와 청크 데이터를 정상적으로 불러오는지 확인한다."""
+
+    import json
+
+    # 테스트용 프로젝트 경로 설정
+    monkeypatch.setattr(run_evaluation, "PROJECT_ROOT", tmp_path)
+
+    # 테스트용 청킹 방법
+    chunk_method = "fixed_128"
+
+    # 실제 함수에서 사용하는 폴더 구조 생성
+    index_dir = tmp_path / "results" / "indexes" / chunk_method / "all"
+    index_dir.mkdir(parents=True)
+
+    # 테스트용 청크 데이터 생성
+    chunks = [
+        {"chunk_id": "C001", "text": "첫 번째 청크"},
+        {"chunk_id": "C002", "text": "두 번째 청크"},
+    ]
+
+    # 임시 chunks.json 파일 생성
+    chunks_path = index_dir / "chunks.json"
+    with open(chunks_path, "w", encoding="utf-8") as f:
+        json.dump(chunks, f, ensure_ascii=False)
+
+    # 실제 FAISS 파일을 읽는 대신 가짜 인덱스 반환
+    mock_index = Mock()
+    mock_index.ntotal = 2
+
+    mock_read_index = Mock(return_value=mock_index)
+    monkeypatch.setattr(run_evaluation.faiss, "read_index", mock_read_index)
+
+    # 인덱스와 청크 로딩
+    index, loaded_chunks = run_evaluation.load_search_index(chunk_method)
+
+    # 올바른 경로에서 인덱스를 읽었는지 확인
+    mock_read_index.assert_called_once_with(str(index_dir / "index.faiss"))
+
+    # 반환된 데이터 확인
+    assert index is mock_index
+    assert loaded_chunks == chunks
+
+
+def test_load_search_index_rejects_count_mismatch(monkeypatch, tmp_path):
+    """FAISS 벡터 수와 청크 수가 다르면 ValueError가 발생하는지 확인한다."""
+
+    import json
+
+    # 테스트용 프로젝트 경로 설정
+    monkeypatch.setattr(run_evaluation, "PROJECT_ROOT", tmp_path)
+
+    # 테스트용 인덱스 폴더 생성
+    index_dir = tmp_path / "results" / "indexes" / "fixed_256" / "all"
+    index_dir.mkdir(parents=True)
+
+    # 청크는 1개만 생성
+    chunks = [
+        {"chunk_id": "C001", "text": "첫 번째 청크"},
+    ]
+
+    with open(index_dir / "chunks.json", "w", encoding="utf-8") as f:
+        json.dump(chunks, f, ensure_ascii=False)
+
+    # FAISS 인덱스에는 벡터가 2개 있다고 가정
+    mock_index = Mock()
+    mock_index.ntotal = 2
+
+    monkeypatch.setattr(
+        run_evaluation.faiss,
+        "read_index",
+        Mock(return_value=mock_index),
+    )
+
+    # 벡터 2개 != 청크 1개이므로 ValueError 발생
+    with pytest.raises(
+        ValueError,
+        match="FAISS 인덱스와 청크 개수가 일치하지 않습니다.",
+    ):
+        run_evaluation.load_search_index("fixed_256")
+
+
+def test_load_evaluation_data(monkeypatch):
+    """평가 질문과 처방 근거 데이터를 올바르게 불러오는지 확인한다."""
+
+    # 테스트용 평가 질문
+    questions = [
+        {
+            "qid": "P001-Q1",
+            "patient_id": "P001",
+            "question": "이 약은 언제 복용하나요?",
+        }
+    ]
+
+    # 테스트용 처방 근거
+    record_spans = [
+        {
+            "document_id": "P001-table",
+            "start": 0,
+            "end": 20,
+        }
+    ]
+
+    # 변환된 처방 근거 데이터
+    rx_spans = {
+        "RX001": [
+            {
+                "document_id": "P001-table",
+                "start": 0,
+                "end": 20,
+            }
+        ]
+    }
+
+    # 파일 읽기 함수 대체
+    mock_read_jsonl = Mock(side_effect=[questions, record_spans])
+    monkeypatch.setattr(run_evaluation, "read_jsonl", mock_read_jsonl)
+
+    # 처방 근거 변환 함수 대체
+    mock_load_rx_spans = Mock(return_value=rx_spans)
+    monkeypatch.setattr(run_evaluation, "load_rx_spans", mock_load_rx_spans)
+
+    # 평가 데이터 불러오기
+    loaded_questions, loaded_rx_spans = run_evaluation.load_evaluation_data()
+
+    # 평가 질문과 처방 근거 파일을 올바른 순서로 읽었는지 확인
+    assert mock_read_jsonl.call_args_list == [
+        call(str(run_evaluation.QUESTIONS_PATH)),
+        call(str(run_evaluation.RECORD_SPANS_PATH)),
+    ]
+
+    # 처방 근거 변환 함수에 올바른 데이터를 전달했는지 확인
+    mock_load_rx_spans.assert_called_once_with(record_spans)
+
+    # 반환값 확인
+    assert loaded_questions == questions
+    assert loaded_rx_spans == rx_spans
+
+
+def test_save_retrieval_results(tmp_path):
+    """검색 평가 결과가 JSONL 형식으로 정상 저장되는지 확인한다."""
+
+    import json
+
+    # 테스트용 평가 결과
+    rows = [
+        {
+            "qid": "P001-Q1",
+            "chunk_method": "fixed_256",
+            "doc_format": "table",
+            "k": 1,
+            "retrieved_chunk_ids": ["C001"],
+        },
+        {
+            "qid": "P001-Q2",
+            "chunk_method": "fixed_256",
+            "doc_format": "narrative",
+            "k": 3,
+            "retrieved_chunk_ids": ["C002", "C003"],
+        },
+    ]
+
+    # 임시 폴더 안에 저장 경로 설정
+    output_path = tmp_path / "retrieval" / "retrieval_results.jsonl"
+
+    # 평가 결과 저장
+    run_evaluation.save_retrieval_results(rows, output_path)
+
+    # 저장 파일이 생성되었는지 확인
+    assert output_path.exists()
+
+    # JSONL 파일을 다시 읽어서 내용 확인
+    with open(output_path, "r", encoding="utf-8") as f:
+        saved_rows = [json.loads(line) for line in f]
+
+    # 저장한 데이터와 읽어온 데이터가 일치하는지 확인
+    assert saved_rows == rows
+
+
+def test_main_runs_evaluation(monkeypatch, capsys):
+    """main 함수가 모든 청킹 크기와 문서 형식을 평가하는지 확인한다."""
+
+    # 테스트용 데이터
+    questions = [{"qid": "P001-Q1", "patient_id": "P001"}]
+    rx_spans = {"RX001": []}
+
+    model = object()
+    index = object()
+    chunks = [{"chunk_id": "C001"}]
+
+    # 실제 데이터 로딩을 가짜 함수로 대체
+    mock_load_data = Mock(return_value=(questions, rx_spans))
+    monkeypatch.setattr(
+        run_evaluation, "load_evaluation_data", mock_load_data
+    )
+
+    # 실제 FAISS 인덱스 로딩을 가짜 함수로 대체
+    mock_load_index = Mock(return_value=(index, chunks))
+    monkeypatch.setattr(
+        run_evaluation, "load_search_index", mock_load_index
+    )
+
+    # 실제 모델 로딩을 가짜 함수로 대체
+    mock_model = Mock(return_value=model)
+    monkeypatch.setattr(
+        run_evaluation, "SentenceTransformer", mock_model
+    )
+
+    # 검색 함수 생성을 가짜 함수로 대체
+    mock_create_search_fn = Mock(side_effect=lambda *args, **kwargs: Mock())
+    monkeypatch.setattr(
+        run_evaluation, "create_search_fn", mock_create_search_fn
+    )
+
+    # 평가 결과를 가짜 데이터로 설정
+    summary = {
+        k: {
+            "all": {
+                "evidence_recall": 0.8,
+                "relation_complete": 0.7,
+                "distractor_contamination": 0.2,
+                "retrieved_token_count": 100.0,
+            }
+        }
+        for k in run_evaluation.TOP_K_CANDIDATES
+    }
+
+    # 평가 결과에 포함될 테스트용 행
+    evaluation_rows = [
+        {
+            "qid": "P001-Q1",
+            "chunk_method": "fixed_256",
+            "doc_format": "table",
+            "k": 1,
+            "retrieved_chunk_ids": ["C001"],
+        }
+    ]
+
+    mock_evaluate = Mock(
+        return_value={"rows": evaluation_rows, "summary": summary}
+    )
+    monkeypatch.setattr(
+        run_evaluation, "evaluate_retrieval", mock_evaluate
+    )
+
+    # 실제 파일 저장 대신 가짜 저장 함수 사용
+    mock_save = Mock()
+    monkeypatch.setattr(
+        run_evaluation, "save_retrieval_results", mock_save
+    )
+
+    # 전체 평가 실행
+    run_evaluation.main()
+
+    # 평가 데이터와 모델은 각각 한 번만 불러오는지 확인
+    mock_load_data.assert_called_once_with()
+    mock_model.assert_called_once_with(run_evaluation.EMBEDDING_MODEL)
+
+    # 청킹 크기별로 인덱스를 한 번씩 불러오는지 확인
+    expected_index_calls = [
+        call(chunk_method)
+        for chunk_method in run_evaluation.CHUNK_METHODS
+    ]
+    assert mock_load_index.call_args_list == expected_index_calls
+
+    # 청킹 크기와 문서 형식의 모든 조합 확인
+    expected_search_calls = [
+        call(model, index, chunks, doc_format=doc_format)
+        for chunk_method in run_evaluation.CHUNK_METHODS
+        for doc_format in run_evaluation.DOC_FORMATS
+    ]
+    assert mock_create_search_fn.call_args_list == expected_search_calls
+
+    # 모든 조합에 대해 평가 함수가 실행되었는지 확인
+    assert mock_evaluate.call_count == 10
+
+    for actual_call, chunk_method, doc_format in zip(
+        mock_evaluate.call_args_list,
+        [
+            method
+            for method in run_evaluation.CHUNK_METHODS
+            for _ in run_evaluation.DOC_FORMATS
+        ],
+        run_evaluation.DOC_FORMATS * len(run_evaluation.CHUNK_METHODS),
+    ):
+        assert actual_call.kwargs["questions"] == questions
+        assert actual_call.kwargs["top_k_candidates"] == run_evaluation.TOP_K_CANDIDATES
+        assert actual_call.kwargs["fmt"] == doc_format
+        assert actual_call.kwargs["rx_spans"] == rx_spans
+        assert actual_call.kwargs["chunk_method"] == chunk_method
+        assert callable(actual_call.kwargs["search_fn"])
+
+    # 평가 결과 출력 확인
+    output = capsys.readouterr().out
+
+    assert "청킹 방법: fixed_64" in output
+    assert "청킹 방법: fixed_1024" in output
+    assert "문서 형식: table" in output
+    assert "문서 형식: narrative" in output
+    assert "평가 질문 수: 1" in output
+    assert "Recall@1: 0.8000" in output
+    assert "Distractor Contamination: 0.2000" in output
+
+    # 전체 평가 결과가 한 번만 저장되는지 확인
+    mock_save.assert_called_once_with(evaluation_rows * 10)
+
+    # 저장 결과 안내 메시지 확인
+    assert "저장된 평가 결과 수: 10" in output
+
+
+def test_create_search_fn_preserves_retrieval_order(monkeypatch):
+    """검색 함수가 반환한 청크 순서가 유지되는지 확인한다."""
+
+    # 검색 순서가 의도적으로 정렬되지 않은 테스트 데이터
+    expected_chunks = [
+        {"chunk_id": "C003"},
+        {"chunk_id": "C001"},
+        {"chunk_id": "C002"},
+    ]
+
+    # 실제 FAISS 검색 대신 가짜 검색 결과 사용
+    mock_search = Mock(return_value=expected_chunks)
+    monkeypatch.setattr(run_evaluation, "search", mock_search)
+
+    # 평가용 검색 함수 생성
+    search_fn = run_evaluation.create_search_fn(
+        model=object(),
+        index=object(),
+        chunks=[],
+        doc_format="table",
+    )
+
+    # 테스트용 질문
+    question = {
+        "qid": "P001-Q1",
+        "question": "현재 복용 중인 약은 무엇인가요?",
+        "patient_id": "P001",
+    }
+
+    # Top-3 검색 실행
+    results = search_fn(question, 3)
+
+    # 검색 결과 순서가 변경되지 않았는지 확인
+    assert [chunk["chunk_id"] for chunk in results] == [
+        "C003",
+        "C001",
+        "C002",
+    ]
+
+
+def test_create_search_fn_returns_empty_list(monkeypatch):
+    """검색 결과가 없을 때 빈 리스트를 반환하는지 확인한다."""
+
+    # 검색 결과가 없는 상황
+    mock_search = Mock(return_value=[])
+    monkeypatch.setattr(run_evaluation, "search", mock_search)
+
+    # 평가용 검색 함수 생성
+    search_fn = run_evaluation.create_search_fn(
+        model=object(),
+        index=object(),
+        chunks=[],
+        doc_format="table",
+    )
+
+    question = {
+        "qid": "P001-Q1",
+        "question": "현재 복용 중인 약은 무엇인가요?",
+        "patient_id": "P001",
+    }
+
+    # 검색 실행
+    results = search_fn(question, 3)
+
+    # 검색 결과가 없으면 [] 반환
+    assert results == []
