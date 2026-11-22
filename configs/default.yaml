@@ -30,6 +30,8 @@ split:
 
 # ===== 청킹 설정 =====
 chunking:
+  # 모든 청킹 방법의 토큰 수와 청크 크기를 측정하는 공통 토크나이저
+  tokenizer: nlpai-lab/KURE-v1
   # Fixed-size / Structure-aware 등 토큰 길이 기반 방법에서 비교할 청크 크기 후보
   chunk_size_candidates: [64, 128, 256, 512, 1024]
   # 비교할 방법 이름 (src/chunking/ 아래 각 모듈과 매칭)
