@@ -250,12 +250,25 @@ ambiguous 샘플은 최종 평가에서 빼지 않고 "어려운 평가 집합"�
   "patient_id": "P001",
   "sentence_1": "암로디핀 5mg을 1일 1회 아침 식후로 복용한다.",
   "sentence_2": "30일분을 처방하였다.",
-  "label": "0"
+  "label": "0",
+  "document_id": "P001-narrative",
+  "format": "narrative",
+  "span_1": [120, 150],
+  "span_2": [151, 163],
+  "rule": "same_rx",
+  "kinds": ["prescription", "prescription"],
+  "flags_1": [],
+  "flags_2": []
 }
 ```
 
 필드 설명:
-- `sentence_1`, `sentence_2`: 문서(`data/synthetic/records.jsonl`의 `text`)에서 인접한 두 문장.
+- 학습 입력은 `sentence_1`, `sentence_2`뿐이다. `document_id` 이후 필드는 분석용 메타 필드로, 모델 입력에 넣지 않는다.
+  - `sample_id`: `{document_id}-S{앞 문장 번호}-S{뒤 문장 번호}` (문장 번호는 문서 안 1부터)
+  - `span_1`, `span_2`: 두 문장의 원문 문자 위치 `[start, end]` (경계 위치 = `span_2[0]`)
+  - `rule`: 라벨을 정한 규칙. `visit_change`(1번→1), `non_rx_sentence`(2번→0, 날짜·진단·머리말 경계), `prior_reference_other_rx`(3번→ambiguous), `same_rx`/`disjoint_rx`/`partial_overlap_rx`(4번→0/1/ambiguous). 머리말 경계를 뺀 Boundary F1은 `rule != "non_rx_sentence"`로 거른다.
+  - `kinds`, `flags_1`, `flags_2`: 두 문장의 `kind`와 `flags` (오류 분석·hard 집계용)
+- `sentence_1`, `sentence_2`: 문서(`data/synthetic/records.jsonl`의 `text`)에서 인접한 두 문장. 공통 문장 분리 함수(`src/chunking/sentence_splitter.py`, 방법은 `configs/default.yaml`의 `chunking.sentence_splitter`)로 나눈 원문 그대로다. 라벨 생성·학습·추론이 같은 함수를 쓴다. gold 문장과의 일치율은 `python -m src.evaluation.evaluate_sentence_split`로 잰다.
   라벨 판단에는 `data/gold/record_spans.jsonl`의 `sentences`(`rx_ids`, `kind`, `flags`)를 사용하지만,
   그 값 자체는 문장 텍스트에 포함하지 않는다 (정답 누출 방지).
 - `label`: `"0"`(경계 아님), `"1"`(경계), `"ambiguous"` 중 하나. 아래 판단 순서로 정한다.
