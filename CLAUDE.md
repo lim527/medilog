@@ -10,6 +10,7 @@
 - 정답 JSON(`data/gold/`)과 그 안의 `previous_rx_id`, `distractor_rx_ids` 필드는 **청킹·임베딩·검색 코드에서 읽지 않는다**. 평가 코드(`src/evaluation/`)에서만 사용한다. (정답을 미리 알고 만든 검색 결과는 평가 의미가 없기 때문)
   - 예외: 데이터 생성 코드(`src/preprocess/generate_patients.py`, `render_records.py`, `validate_records.py`)는 정답을 만들고 문장으로 옮기고 검사하기 위해 이 필드를 읽고 쓸 수 있다. 단, 문서 본문(`data/synthetic/records.jsonl`)에는 넣지 않는다.
 - 청킹·임베딩·검색 코드는 `data/synthetic/records.jsonl`의 `text`만 읽는다. `data/gold/`(`patients.jsonl`, `record_spans.jsonl`)는 평가 코드와 경계 라벨 생성 코드만 읽는다.
+  - 예외: 분할 코드(`src/preprocess/split_dataset.py`)는 그룹별 층화를 위해 `patients.jsonl`의 `patient_id`와 `group`만 읽는다. 분할 파일(`data/splits/`)에는 `group`을 넣지 않는다.
 - status 코드 5개(`new`, `maintain`, `dose_change`, `drug_switch`, `stop`)와 ID 형식(`P001`, `P001-V1`, `P001-V1-R1` 등)은 `docs/schemas.md`를 따른다.
 - AI-Hub 71874, 71875 JSON 파일은 `encoding='utf-8-sig'`로 연다 (BOM 포함).
 

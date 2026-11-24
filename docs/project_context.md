@@ -7,7 +7,7 @@
 의료 처방 기록 RAG에서 문서를 청크로 나눌 때 **약물명·용량·복용 횟수·진료 날짜의 관계가 끊기지 않게** 하는 청킹 방법을 연구한다.
 
 - 문제: 고정 길이로 자르면 "암로디핀"과 "10mg", "2026-09-03"이 서로 다른 청크로 갈라져서, 검색된 청크만으로는 "지금 몇 mg을 먹는지"에 답할 수 없거나 다른 약·다른 날짜의 값을 잘못 연결한다(오연결).
-- 데이터: 실제 환자 정보 대신 규칙과 난수로 만든 가상 환자 기록을 쓴다 (`README.md`의 "데이터 파이프라인" 참고).
+- 데이터: 실제 환자 정보 대신 규칙과 난수로 만든 가상 환자 기록을 쓴다 (`README.md`의 "데이터 파이프라인" 참고). 현재 200명(일반 100명 + 긴 기록 100명), 문서 400개.
 
 ## 2. A안 확정 (2026-11-18)
 
@@ -71,18 +71,36 @@
 
 담당자 이름은 `README.md`의 역할 분담 표에 적는다.
 
-## 6. 현재 진행 상황 (2026-11-18 기준)
+## 6. 현재 진행 상황 (2026-11-24 기준)
 
-- 완료 (`feat/drug-list` 브랜치, main 머지 전)
-  - 약물 목록 30종 (`configs/drug_list.csv`)
-  - 가상 환자 30명 생성 + 생성 규칙 검사 (`generate_patients.py`, `validate_records.py`)
-  - 정답 JSON → 표형·서술형 문서 변환, 정답 위치(span)·문장 기록 분리 저장 (`render_records.py`)
-  - 샘플 5명 정리 (`docs/sample_patients.md`)
+- 데이터 규모 (`feat/data-200` 브랜치, main 머지 전)
+
+  | 그룹 | 환자 | 방문 | 처방 | 서술형 평균 토큰 | 표형 평균 토큰 |
+  | --- | --- | --- | --- | --- | --- |
+  | `standard` (방문 3~6회) | 100 | 448 | 1,756 | 521 | 471 |
+  | `long` (방문 8~12회) | 100 | 974 | 3,898 | 1,137 | 1,030 |
+  | 합계 | 200 | 1,422 | 5,654 | | |
+
+  - 토큰 수는 KURE-v1 토크나이저 기준 (특수 토큰 제외). `long` 서술형 100개 중 76개가 1000토큰 초과.
+  - 실제 상태 비율 (이전 처방 기준, 설정 0.40/0.20/0.20/0.20): maintain 0.47 / dose_change 0.18 / drug_switch 0.12 / stop 0.23. drug_switch는 같은 계열 약이 2~3개뿐이라 설정보다 낮다.
+  - 서술형 flag 문장: `multi_rx_sentence` 165 / `shared_attribute` 30 / `prior_reference` 221 (예전 30명: 14/6/20). 처방 대비 비율은 예전보다 낮다.
+  - 분할: 그룹별 층화 70/15/15 → train 140 / val 30 / test 30 (각 split에 두 그룹이 반씩)
+- 완료 (main 머지됨)
+  - 약물 목록 30종, 가상 환자·문서 생성과 검사 (`generate_patients.py`, `render_records.py`, `validate_records.py`)
+  - 평가 질문 생성 (`generate_questions.py`) — 현재 `questions.jsonl`은 예전 30명 기준 90개
+  - 정규화 중 날짜·용량·횟수 (`normalize.py`)
+  - Fixed-size 청킹, 임베딩·인덱스·검색, RAG 답변 생성, 검색·답변 평가 (`src/retrieval/`, `src/evaluation/`)
+- 브랜치에서 진행 중 (main 머지 전)
+  - 환자 단위 분할 (`feat/split-dataset` → `feat/data-200`에서 그룹별 층화로 변경)
+  - 가상 환자 200명·2그룹 (`feat/data-200`)
+  - A안 경계 라벨 생성, R0 (`feat/boundary-labels`)
 - 아직 안 함 (뼈대만 있음)
-  - 텍스트 정규화 (`normalize.py`), 환자 단위 분할 (`split_dataset.py` → `data/splits/`)
-  - 평가 질문 생성 (`generate_questions.py`)
-  - 청킹 5종, 임베딩·검색, 평가 코드
-  - A안 경계 라벨 생성과 학습 (`train_boundary.py`)
+  - 텍스트 정규화 중 `normalize_text`
+  - Structure-aware·규칙 기반(B안)·학습 기반(A안) 청킹, A안 학습 (`train_boundary.py`), 오류 분석 (`analyze_errors.py`)
+- 200명 데이터로 바꾼 뒤 해야 할 일
+  - 평가 질문 다시 생성 (환자당 3개 → 600개)
+  - 인덱스 다시 생성 (전체 토큰 약 13배)
+  - 데이터 개수를 숫자로 박아 둔 테스트 갱신 (`tests/test_full_index.py`, `feat/boundary-labels`의 `tests/test_make_boundary_labels.py`)
 
 ## 7. 팀 결정 (2026-11-18)
 
@@ -94,6 +112,12 @@
 - 중단 여부(`stop`) 질문은 정답 `중단`과 `복용 중`을 같은 수로 섞는다 (전부 `중단`이면 찍어도 맞으므로, 2026-11-21).
 - 근거는 질문별 필수 근거(`required_evidence_spans`)와 처방 전체 근거(`gold_evidence_spans`)로 나누고, 공식 검색 지표는 필수 근거 기준 (2026-11-21).
 - AI-Hub 공식 자료(71874) 검색은 이후 확장 범위로 미룬다.
+- 가상 환자 데이터 확장 (2026-11-24)
+  - 200명 = `standard` 100명(방문 3~6회) + `long` 100명(방문 8~12회). 첫 진료일은 2024년부터 허용. 생성 설정은 모두 `configs/default.yaml`의 `patient_generation`에 둔다 (`--n` 옵션 없음).
+  - 상태 전이 확률은 maintain 0.40 / dose_change 0.20 / drug_switch 0.20 / stop 0.20. 불가능한 상태는 빼고 나머지 비율로 다시 뽑는다. drug_switch가 0.20에 못 미쳐도 괜찮고, 스키마 규칙("빠진 약은 다시 나오지 않음")은 바꾸지 않는다.
+  - 모든 환자는 stop 또는 drug_switch를 한 번 이상 가진다.
+  - 2번째 방문부터는 복용 중인 약이 2~4개(방문마다 무작위)보다 적으면 신규 약으로 채운다 (긴 기록에서 약이 줄어들지 않게).
+  - 그룹(`group`)은 정답 파일에만 남긴다. 분할은 그룹별로 층화하고, 분할 코드만 예외로 `patients.jsonl`의 `patient_id`·`group`을 읽는다 (CLAUDE.md).
 - A안 경계 라벨
   - 판단 순서 (팀 동의, `docs/schemas.md` 5장·`make_boundary_labels.py`와 같은 내용): `record_spans.jsonl`의 `sentences`에서 이웃한 두 문장(앞 A, 뒤 B)을 비교하고, 위에서부터 처음 맞는 규칙 하나만 적용한다.
     1. 진료일이 바뀌는 곳(B가 새 방문의 날짜 문장) → `1`

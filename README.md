@@ -26,25 +26,30 @@ pip install -r requirements.txt
 가상 환자 데이터는 아래 순서로 만든다. 경로와 시드(42)는 모두 `configs/default.yaml`에서 읽는다.
 
 ```
-configs/drug_list.csv → generate_patients.py → render_records.py → validate_records.py
+configs/drug_list.csv → generate_patients.py → render_records.py → validate_records.py → split_dataset.py
 ```
 
 | 단계 | 실행 명령 | 출력 |
 | --- | --- | --- |
 | 1. 약물 목록 | (직접 편집) | `configs/drug_list.csv` |
-| 2. 가상 환자 생성 | `python -m src.preprocess.generate_patients --n 30` | `data/gold/patients.jsonl` |
+| 2. 가상 환자 생성 | `python -m src.preprocess.generate_patients` (환자 수 옵션 없음, config의 그룹 인원을 따름) | `data/gold/patients.jsonl` |
 | 3. 문서 변환 | `python -m src.preprocess.render_records` | `data/synthetic/records.jsonl`, `data/gold/record_spans.jsonl` |
 | 4. 검사 | 2·3단계 실행 중 자동 호출 (`validate_patients`, `validate_rendered`) | 실패 시 오류 목록과 함께 중단 |
+| 5. 환자 단위 분할 | `python -m src.preprocess.split_dataset` | `data/splits/patient_split.json` |
+
+- 환자 수와 생성 규칙은 `configs/default.yaml`의 `patient_generation`에서 정한다. 현재 200명 = `standard` 100명(방문 3~6회) + `long` 100명(방문 8~12회), 문서 400개(환자당 서술형·표형 1개씩).
+- 분할은 그룹별로 층화한 70/15/15이다 (train 140 / val 30 / test 30).
 
 - `render_records`에 `--show-spans P001`을 붙이면 그 환자 문서의 처방 근거를 `[[ ]]`로 감싸서 보여 준다.
 - 같은 입력으로 다시 실행하면 출력 파일이 완전히 같다 (시드 고정).
 
 | 파일 | 내용 | 읽어도 되는 코드 |
 | --- | --- | --- |
-| `data/gold/patients.jsonl` | 정답 JSON (환자·방문·처방, `previous_rx_id` 포함) | 평가, 경계 라벨 생성 |
+| `data/gold/patients.jsonl` | 정답 JSON (환자·그룹·방문·처방, `previous_rx_id` 포함) | 평가, 경계 라벨 생성, 분할(`patient_id`·`group`만) |
 | `data/synthetic/records.jsonl` | 청킹 입력. 문서 본문만 (`document_id`, `patient_id`, `format`, `text`) | 모두 (청킹·임베딩·검색은 이것만) |
 | `data/gold/record_spans.jsonl` | 정답 위치: 처방 근거 `spans`, 날짜 `date_spans`, 문장 기록 `sentences` | 평가, 경계 라벨 생성 |
-| `docs/sample_patients.md` | 샘플 5명(P001~P005)의 처방 표와 문서 원문 | 사람이 읽는 용도 |
+| `data/splits/patient_split.json` | 환자 단위 train/val/test 목록 (그룹 정보 없음) | 모두 |
+| `docs/sample_patients.md` | 샘플 5명(일반 P001·P007·P008, 긴 기록 P002·P003)의 처방 표와 문서 원문 | 사람이 읽는 용도 |
 
 ## 폴더 구조
 
