@@ -47,6 +47,9 @@ split:
 chunking:
   # 모든 청킹 방법의 토큰 수와 청크 크기를 측정하는 공통 토크나이저
   tokenizer: nlpai-lab/KURE-v1
+  # 공통 문장 분리 방법 (src/chunking/sentence_splitter.py): rule(기본) / kiwi
+  # 경계 라벨 생성·A안 학습·추론이 모두 이 값을 쓴다
+  sentence_splitter: rule
   # Fixed-size / Structure-aware 등 토큰 길이 기반 방법에서 비교할 청크 크기 후보
   chunk_size_candidates: [64, 128, 256, 512, 1024]
   # 비교할 방법 이름 (src/chunking/ 아래 각 모듈과 매칭)
@@ -56,6 +59,10 @@ chunking:
     - simple_rule       # simple_rule_chunker.py (R0)
     - rule_based        # rule_chunker.py (B안: R1 약+속성 / R2 날짜 연결 / R3 과거-현재 연결)
     - learned            # learned_chunker.py (A안: KLUE-RoBERTa 경계 분류)
+  # A안 버전별 방법 이름 (src/chunking/registry.py, 결과 파일의 chunk_method 값)
+  # A0 인접 문장 / A1 주변 문맥 추가 / A2 날짜·약물 정보 추가 / A3 임계값·최대 크기 최적화
+  # Ablation 버전은 learned_{버전}_{제거 요소} 형식으로 추가한다 (예: learned_a2_no_date)
+  learned_variants: [learned_a0, learned_a1, learned_a2, learned_a3]
 
 # ===== 검색/평가 설정 =====
 retrieval:

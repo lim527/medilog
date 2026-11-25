@@ -177,11 +177,10 @@ def run_rag_experiment(
     # 프로젝트 공통 설정을 불러온다.
     config = load_config()
 
-    # 설정에 정의된 청크 크기와 Top-K 후보를 확인한다.
-    chunk_methods = [
-        f"fixed_{size}"
-        for size in config["chunking"]["chunk_size_candidates"]
-    ]
+    # 설정에 정의된 청킹 방법(src/chunking/registry.py)과 Top-K 후보를 확인한다.
+    from src.chunking.registry import available_chunk_methods
+
+    chunk_methods = available_chunk_methods(config)
 
     if chunk_method not in chunk_methods:
         raise ValueError("설정에 없는 청킹 방법입니다.")

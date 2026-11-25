@@ -5,20 +5,33 @@
 역할 2의 검색 평가 모듈(evaluate_retrieval.py)을 연결한다.
 
 평가 조건:
-- 청킹 방법: configs/default.yaml의 청크 크기 후보에 따른 fixed-size 청킹
+- 청킹 방법: 기본은 configs/default.yaml의 청크 크기 후보에 따른 fixed-size 청킹 (기존과 같음)
+  --methods로 src/chunking/registry.py에 등록된 다른 방법(simple_rule, learned_a0 등)을 지정할 수 있다
 - 문서 형식: table, narrative
 - Top-K: configs/default.yaml의 retrieval.top_k_candidates
+
+결과 저장 (results/retrieval/retrieval_results.jsonl 한 파일):
+- 이번에 실행한 청킹 방법의 행만 새 결과로 바꾸고, 다른 방법의 행은 그대로 둔다.
+- 저장 전에 (qid, chunk_method, doc_format, k) 4개 키가 겹치는지 검사하고, 겹치면 저장하지 않고 에러를 낸다
+  (역할 2 평가 코드 evaluate_answers.join_with_retrieval()과 같은 키 규칙).
+
+실행 (저장소 최상위 폴더에서):
+    python -m src.evaluation.run_evaluation                         # 기존과 같음: fixed_* 전체
+    python -m src.evaluation.run_evaluation --methods simple_rule   # simple_rule 행만 추가·교체
 
 검색에는 질문 텍스트와 환자 ID만 사용하며,
 정답 및 근거 정보는 평가 단계에서만 사용한다.
 """
 
+import argparse
 import json
+import os
 from pathlib import Path
 
 import faiss
 from sentence_transformers import SentenceTransformer
 
+from src.chunking.registry import available_chunk_methods, fixed_chunk_methods
 from src.retrieval.search import search
 from src.evaluation.evaluate_retrieval import (
     evaluate_retrieval,
@@ -43,10 +56,14 @@ def load_config():
 CONFIG = load_config()
 
 # 공통 설정에서 실험 조건을 불러온다.
-CHUNK_METHODS = [
-    f"fixed_{size}"
-    for size in CONFIG["chunking"]["chunk_size_candidates"]
-]
+# CHUNK_METHODS: --methods 없이 실행할 때의 기본 방법 (기존과 같은 fixed_* 전체)
+CHUNK_METHODS = fixed_chunk_methods(CONFIG)
+
+# 지정할 수 있는 모든 청킹 방법 (fixed_* + simple_rule + learned_a0~a3)
+AVAILABLE_CHUNK_METHODS = available_chunk_methods(CONFIG)
+
+# 결과 행을 구분하는 키 (역할 2·3 합의)
+RESULT_KEY_FIELDS = ("qid", "chunk_method", "doc_format", "k")
 
 DOC_FORMATS = ["table", "narrative"]
 
@@ -134,8 +151,54 @@ def create_search_fn(model, index, chunks, doc_format=DOC_FORMAT):
     return search_fn
 
 
+def find_duplicate_keys(rows):
+    """(qid, chunk_method, doc_format, k) 키가 두 번 이상 나온 키 목록."""
+    seen = set()
+    duplicates = []
+
+    for row in rows:
+        key = tuple(row[field] for field in RESULT_KEY_FIELDS)
+
+        if key in seen and key not in duplicates:
+            duplicates.append(key)
+
+        seen.add(key)
+
+    return duplicates
+
+
+def merge_retrieval_results(existing_rows, new_rows):
+    """기존 결과에서 이번에 실행한 청킹 방법의 행만 새 행으로 바꾼다.
+
+    - 새 행에 들어 있는 chunk_method의 기존 행은 모두 지운다 (다시 실행한 방법은 통째로 교체).
+    - 다른 chunk_method의 기존 행은 순서 그대로 남기고, 새 행을 뒤에 붙인다.
+    - 합친 결과에 같은 4개 키가 두 번 나오면 ValueError (저장하지 않음).
+    """
+    # 새 결과 안에서 먼저 키 중복을 확인한다.
+    duplicates = find_duplicate_keys(new_rows)
+    if duplicates:
+        raise ValueError(f"새 평가 결과에 같은 키가 두 번 이상 있습니다: {duplicates[:5]}")
+
+    replaced_methods = {row["chunk_method"] for row in new_rows}
+
+    merged = [
+        row for row in existing_rows
+        if row["chunk_method"] not in replaced_methods
+    ] + list(new_rows)
+
+    duplicates = find_duplicate_keys(merged)
+    if duplicates:
+        raise ValueError(f"합친 평가 결과에 같은 키가 두 번 이상 있습니다: {duplicates[:5]}")
+
+    return merged
+
+
 def save_retrieval_results(rows, output_path=RETRIEVAL_RESULTS_PATH):
-    """검색 평가 결과를 JSONL 파일로 저장한다."""
+    """검색 평가 결과를 JSONL 파일로 저장한다.
+
+    파일이 이미 있으면 이번 rows에 있는 청킹 방법의 행만 바꾸고 다른 방법의 행은 남긴다
+    (merge_retrieval_results). 키가 겹치면 파일을 건드리지 않고 에러를 낸다.
+    """
 
     # 저장 경로를 Path 객체로 변환
     output_path = Path(output_path)
@@ -143,14 +206,39 @@ def save_retrieval_results(rows, output_path=RETRIEVAL_RESULTS_PATH):
     # 결과 저장 폴더가 없으면 생성
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
-    # 평가 결과를 JSONL 형식으로 저장
-    with open(output_path, "w", encoding="utf-8") as f:
-        for row in rows:
+    # 기존 결과가 있으면 불러와서 합친다.
+    existing_rows = []
+    if output_path.exists():
+        with open(output_path, "r", encoding="utf-8") as f:
+            existing_rows = [json.loads(line) for line in f if line.strip()]
+
+    merged_rows = merge_retrieval_results(existing_rows, rows)
+
+    # 임시 파일에 먼저 쓰고 바꿔치기한다 (쓰는 도중 실패해도 기존 결과가 남도록).
+    tmp_path = output_path.with_name(output_path.name + ".tmp")
+    with open(tmp_path, "w", encoding="utf-8") as f:
+        for row in merged_rows:
             f.write(json.dumps(row, ensure_ascii=False) + "\n")
 
+    os.replace(tmp_path, output_path)
 
-def main():
-    """모든 청킹 크기와 문서 형식에 대해 검색 성능을 평가한다."""
+
+def main(chunk_methods=None):
+    """청킹 방법과 문서 형식별로 검색 성능을 평가한다.
+
+    chunk_methods를 생략하면 기존과 같이 CHUNK_METHODS(fixed_* 전체)를 평가한다.
+    """
+
+    # 평가할 청킹 방법을 정한다.
+    if chunk_methods is None:
+        chunk_methods = CHUNK_METHODS
+    else:
+        unknown = [m for m in chunk_methods if m not in AVAILABLE_CHUNK_METHODS]
+        if unknown:
+            raise ValueError(
+                f"설정에 없는 청킹 방법입니다: {unknown} "
+                f"(가능: {', '.join(AVAILABLE_CHUNK_METHODS)})"
+            )
 
     # 1. 평가 질문과 처방 근거 불러오기
     questions, rx_spans = load_evaluation_data()
@@ -161,8 +249,8 @@ def main():
     # 전체 평가 조건의 결과를 누적할 리스트
     all_rows = []
 
-    # 3. 청킹 크기별 평가
-    for chunk_method in CHUNK_METHODS:
+    # 3. 청킹 방법별 평가
+    for chunk_method in chunk_methods:
 
         # 해당 청킹 크기의 FAISS 인덱스와 청크 불러오기
         index, chunks = load_search_index(chunk_method)
@@ -212,5 +300,15 @@ def main():
     print(f"\n전체 평가 결과 저장 완료: {RETRIEVAL_RESULTS_PATH}")
     print(f"저장된 평가 결과 수: {len(all_rows)}")
 
+
+def parse_args(argv=None):
+    parser = argparse.ArgumentParser(description="청킹 방법별 검색 성능 평가")
+    parser.add_argument(
+        "--methods", nargs="+", default=None,
+        help="평가할 청킹 방법 이름 (예: simple_rule). 생략하면 fixed_* 전체. 결과 파일에서 이 방법 행만 바뀐다",
+    )
+    return parser.parse_args(argv)
+
+
 if __name__ == "__main__":
-    main()
+    main(parse_args().methods)

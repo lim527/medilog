@@ -1,10 +1,19 @@
 """
-청크 크기별 FAISS 인덱스 생성 모듈.
+청킹 방법별 FAISS 인덱스 생성 모듈.
 
 configs/default.yaml의 설정을 읽어
-Fixed-size 청킹과 임베딩을 수행한다.
+청킹(src/chunking/registry.py에 등록된 방법)과 임베딩을 수행한다.
+
+인덱스 위치: results/indexes/{chunk_method}/{all|table|narrative}
+    - chunk_method 예: fixed_256, simple_rule, learned_a0
+    - 함수의 chunk_size 인자에는 기존처럼 정수(256 → fixed_256)나 방법 이름 문자열을 넣을 수 있다.
+
+실행 (저장소 최상위 폴더에서):
+    python -m src.retrieval.build_indexes                          # 기존과 같음: fixed_* 전체
+    python -m src.retrieval.build_indexes --methods simple_rule    # 지정한 방법만
 """
 
+import argparse
 import json
 from pathlib import Path
 
@@ -12,7 +21,7 @@ import faiss
 import numpy as np
 import yaml
 
-from src.chunking.fixed_chunker import chunk_document
+from src.chunking.registry import available_chunk_methods, fixed_method_name, get_chunker
 from src.retrieval.embed_chunks import (
     load_embedding_model,
     embed_chunks,
@@ -55,31 +64,35 @@ def load_records(records_path: str) -> list[dict]:
 
     return records
 
-def build_chunks(records: list[dict], chunk_size: int) -> list[dict]:
-    """전체 의료 문서를 지정한 크기로 청킹한다."""
-    all_chunks = []
+def to_chunk_method(chunk_size: int | str) -> str:
+    """정수 청크 크기(기존 호출 방식)나 방법 이름을 방법 이름으로 바꾼다 (256 → "fixed_256")."""
+    if isinstance(chunk_size, str):
+        return chunk_size
+    return fixed_method_name(chunk_size)
 
-    for record in records:
-        # 원본 문서의 환자 ID와 문서 ID를 그대로 전달한다.
-        chunks = chunk_document(
-            document_text=record["text"],
-            document_id=record["document_id"],
-            patient_id=record["patient_id"],
-            chunk_size=chunk_size,
-        )
 
-        all_chunks.extend(chunks)
+def build_chunks(records: list[dict], chunk_size: int | str, config: dict | None = None) -> list[dict]:
+    """전체 의료 문서를 지정한 청킹 방법으로 청킹한다.
 
-    return all_chunks
+    chunk_size: 정수면 Fixed-size 크기(기존과 같음), 문자열이면 청킹 방법 이름 (예: "simple_rule")
+    """
+    chunk_method = to_chunk_method(chunk_size)
+    if config is None:
+        config = load_config()
+
+    # 원본 문서의 환자 ID와 문서 ID를 그대로 전달한다.
+    chunk_records = get_chunker(chunk_method, config)
+
+    return chunk_records(records)
 
 def check_existing_index(
-    chunk_size: int,
+    chunk_size: int | str,
     expected_chunks: list[dict],
     model_name: str,
 ) -> bool:
     """기존 인덱스의 청크, 벡터 및 모델 설정이 일치하는지 확인한다."""
 
-    index_dir = Path(f"results/indexes/fixed_{chunk_size}/all")
+    index_dir = Path(f"results/indexes/{to_chunk_method(chunk_size)}/all")
 
     index_path = index_dir / "index.faiss"
     chunks_path = index_dir / "chunks.json"
@@ -107,7 +120,7 @@ def check_existing_index(
     if metadata.get("embedding_model") != model_name:
         return False
 
-    if metadata.get("chunk_method") != f"fixed_{chunk_size}":
+    if metadata.get("chunk_method") != to_chunk_method(chunk_size):
         return False
 
     # FAISS 인덱스를 불러온다.
@@ -126,14 +139,14 @@ def save_index_metadata(
     output_dir: str,
     model_name: str,
     embedding_dim: int,
-    chunk_size: int,
+    chunk_size: int | str,
 ) -> None:
     """인덱스 생성에 사용한 설정 정보를 저장한다."""
 
     metadata = {
         "embedding_model": model_name,
         "embedding_dim": embedding_dim,
-        "chunk_method": f"fixed_{chunk_size}",
+        "chunk_method": to_chunk_method(chunk_size),
     }
 
     metadata_path = Path(output_dir) / "metadata.json"
@@ -144,7 +157,7 @@ def save_index_metadata(
 
 def create_index(
     chunks: list[dict],
-    chunk_size: int,
+    chunk_size: int | str,
     model,
     model_name: str,
 ) -> None:
@@ -160,7 +173,7 @@ def create_index(
     index = build_faiss_index(embeddings)
 
     # 생성한 인덱스를 저장한다.
-    output_dir = f"results/indexes/fixed_{chunk_size}/all"
+    output_dir = f"results/indexes/{to_chunk_method(chunk_size)}/all"
 
     save_index(
         index=index,
@@ -176,15 +189,15 @@ def create_index(
         chunk_size=chunk_size,
     )
 
-    print(f"fixed_{chunk_size}: 임베딩 배열 크기 {embeddings.shape}")
-    print(f"fixed_{chunk_size}: FAISS 벡터 개수 {index.ntotal}")
-    print(f"fixed_{chunk_size}: 인덱스 저장 완료")
+    print(f"{to_chunk_method(chunk_size)}: 임베딩 배열 크기 {embeddings.shape}")
+    print(f"{to_chunk_method(chunk_size)}: FAISS 벡터 개수 {index.ntotal}")
+    print(f"{to_chunk_method(chunk_size)}: 인덱스 저장 완료")
 
-def split_index_by_format(chunk_size: int, model_name: str) -> None:
+def split_index_by_format(chunk_size: int | str, model_name: str) -> None:
     """전체 FAISS 인덱스를 문서 형식별로 분리하여 저장한다."""
 
     # 전체 인덱스와 청크 정보를 불러온다.
-    input_dir = Path(f"results/indexes/fixed_{chunk_size}/all")
+    input_dir = Path(f"results/indexes/{to_chunk_method(chunk_size)}/all")
 
     index = faiss.read_index(str(input_dir / "index.faiss"))
 
@@ -209,7 +222,7 @@ def split_index_by_format(chunk_size: int, model_name: str) -> None:
 
         if not selected_vectors:
             raise ValueError(
-                f"fixed_{chunk_size}: {doc_format} 청크가 없습니다."
+                f"{to_chunk_method(chunk_size)}: {doc_format} 청크가 없습니다."
             )
 
         # 기존 임베딩 벡터로 새 FAISS 인덱스를 구성한다.
@@ -217,7 +230,7 @@ def split_index_by_format(chunk_size: int, model_name: str) -> None:
         embeddings = np.asarray(selected_vectors, dtype=np.float32)
         format_index = build_faiss_index(embeddings)
 
-        output_dir = f"results/indexes/fixed_{chunk_size}/{doc_format}"
+        output_dir = f"results/indexes/{to_chunk_method(chunk_size)}/{doc_format}"
 
         save_index(
             index=format_index,
@@ -236,22 +249,22 @@ def split_index_by_format(chunk_size: int, model_name: str) -> None:
         total_count += len(selected_chunks)
 
         print(
-            f"fixed_{chunk_size} / {doc_format}: "
+            f"{to_chunk_method(chunk_size)} / {doc_format}: "
             f"{len(selected_chunks)}개 저장 완료"
         )
 
     # 분리 과정에서 청크가 누락되지 않았는지 확인한다.
     assert total_count == len(chunks)
 
-    print(f"fixed_{chunk_size}: 문서 형식별 인덱스 분리 완료")
+    print(f"{to_chunk_method(chunk_size)}: 문서 형식별 인덱스 분리 완료")
 
 def check_split_indexes(
-    chunk_size: int,
+    chunk_size: int | str,
     model_name: str,
 ) -> bool:
     """문서 형식별 인덱스가 전체 인덱스와 일치하는지 확인한다."""
 
-    all_dir = Path(f"results/indexes/fixed_{chunk_size}/all")
+    all_dir = Path(f"results/indexes/{to_chunk_method(chunk_size)}/all")
 
     with (all_dir / "chunks.json").open("r", encoding="utf-8") as f:
         all_chunks = json.load(f)
@@ -263,7 +276,7 @@ def check_split_indexes(
 
     for doc_format in ["table", "narrative"]:
         split_dir = Path(
-            f"results/indexes/fixed_{chunk_size}/{doc_format}"
+            f"results/indexes/{to_chunk_method(chunk_size)}/{doc_format}"
         )
 
         index_path = split_dir / "index.faiss"
@@ -302,7 +315,7 @@ def check_split_indexes(
         if metadata.get("embedding_model") != model_name:
             return False
 
-        if metadata.get("chunk_method") != f"fixed_{chunk_size}":
+        if metadata.get("chunk_method") != to_chunk_method(chunk_size):
             return False
 
         # 분리된 FAISS 인덱스를 확인한다.
@@ -332,7 +345,11 @@ def check_split_indexes(
 
     return True
 
-def main():
+def main(chunk_methods: list[str] | None = None):
+    """청킹 방법별 인덱스를 만든다.
+
+    chunk_methods를 생략하면 기존과 같이 설정의 청크 크기 후보(fixed_*) 전체를 처리한다.
+    """
     # 프로젝트 설정을 불러온다.
     config = load_config()
 
@@ -340,19 +357,28 @@ def main():
     records_path = config["paths"]["records"]
     records = load_records(records_path)
 
-    # 실험에 사용할 청크 크기를 불러온다.
-    chunk_sizes = config["chunking"]["chunk_size_candidates"]
+    # 실험에 사용할 청킹 방법을 정한다 (기본: 설정의 청크 크기 후보 = fixed_* 전체).
+    if chunk_methods is None:
+        chunk_sizes = config["chunking"]["chunk_size_candidates"]
+    else:
+        unknown = [m for m in chunk_methods if m not in available_chunk_methods(config)]
+        if unknown:
+            raise ValueError(
+                f"설정에 없는 청킹 방법입니다: {unknown} "
+                f"(가능: {', '.join(available_chunk_methods(config))})"
+            )
+        chunk_sizes = list(chunk_methods)
 
     model_name = config["retrieval"]["embedding_model"]
 
     # 청크 크기별 결과를 한 번만 생성하고 재사용한다.
     chunks_by_size = {
-        chunk_size: build_chunks(records, chunk_size)
+        chunk_size: build_chunks(records, chunk_size, config)
         for chunk_size in chunk_sizes
     }
 
     print("전체 문서 개수:", len(records))
-    print("청크 크기 후보:", chunk_sizes)
+    print("청킹 방법:", [to_chunk_method(c) for c in chunk_sizes])
 
     # 문서 형식별 개수를 확인한다.
     for doc_format in ["table", "narrative"]:
@@ -367,7 +393,7 @@ def main():
     for chunk_size in chunk_sizes:
         chunks = chunks_by_size[chunk_size]
 
-        print(f"{chunk_size}토큰 청크 개수:", len(chunks))
+        print(f"{to_chunk_method(chunk_size)} 청크 개수:", len(chunks))
 
         # 청크 ID 중복 여부를 확인한다.
         chunk_ids = [chunk["chunk_id"] for chunk in chunks]
@@ -393,7 +419,7 @@ def main():
         chunks = chunks_by_size[chunk_size]
 
         if check_existing_index(chunk_size, chunks, model_name):
-            print(f"fixed_{chunk_size}: 기존 인덱스를 재사용합니다.")
+            print(f"{to_chunk_method(chunk_size)}: 기존 인덱스를 재사용합니다.")
         else:
             pending_sizes.append(chunk_size)
 
@@ -402,7 +428,7 @@ def main():
         model = load_embedding_model(model_name)
 
         for chunk_size in pending_sizes:
-            print(f"\nfixed_{chunk_size}: 인덱스 생성을 시작합니다.")
+            print(f"\n{to_chunk_method(chunk_size)}: 인덱스 생성을 시작합니다.")
 
             chunks = chunks_by_size[chunk_size]
 
@@ -416,7 +442,7 @@ def main():
             # 생성한 인덱스를 다시 확인한다.
             assert check_existing_index(chunk_size, chunks, model_name)
 
-            print(f"fixed_{chunk_size}: 생성 및 검증 완료")
+            print(f"{to_chunk_method(chunk_size)}: 생성 및 검증 완료")
 
     print("\n전체 청크 크기별 FAISS 인덱스 생성 완료")
 
@@ -424,12 +450,12 @@ def main():
     for chunk_size in chunk_sizes:
         if check_split_indexes(chunk_size, model_name):
             print(
-                f"fixed_{chunk_size}: "
+                f"{to_chunk_method(chunk_size)}: "
                 "기존 문서 형식별 인덱스를 재사용합니다."
             )
         else:
             print(
-                f"fixed_{chunk_size}: "
+                f"{to_chunk_method(chunk_size)}: "
                 "문서 형식별 인덱스를 새로 생성합니다."
             )
 
@@ -442,12 +468,21 @@ def main():
             assert check_split_indexes(chunk_size, model_name)
 
             print(
-                f"fixed_{chunk_size}: "
+                f"{to_chunk_method(chunk_size)}: "
                 "문서 형식별 인덱스 생성 및 검증 완료"
             )
 
     print("\n전체 문서 형식별 FAISS 인덱스 준비 완료")
 
 
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="청킹 방법별 FAISS 인덱스 생성")
+    parser.add_argument(
+        "--methods", nargs="+", default=None,
+        help="만들 청킹 방법 이름 (예: simple_rule fixed_256). 생략하면 fixed_* 전체",
+    )
+    return parser.parse_args(argv)
+
+
 if __name__ == "__main__":
-    main()
+    main(parse_args().methods)
