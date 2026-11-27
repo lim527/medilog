@@ -24,6 +24,17 @@ docs/schemas.md 2장 "평가 질문" 스키마에 맞는 질문을 만든다. LL
                  "복용 중" 질문을 같은 수만큼 섞는다 (2026-11-21). 생성 단계에서는 "continue" 후보로 따로 센다.
 - drug_switch  : 같은 계열로 바꾼 뒤 지금 먹는 약 이름       answer 예: "로사르탄"
 
+200명 데이터 (2026-11-27):
+- 질문 배분은 환자 분할(data/splits/patient_split.json)마다 따로 한다. train/val/test 각각이
+  같은 유형 비율을 갖고, stop 질문의 "중단"·"복용 중" 수가 분할마다 같아진다.
+  최종 비교는 test 30명 질문(90개)으로 하므로 test 안에서도 비율이 맞아야 하기 때문.
+- 분할 파일이 없으면 전체 환자를 한 번에 배분한다 (예전 방식).
+- hard 후보 우선 (2026-11-27): 유형별 개수는 그대로 두고, 같은 유형 안에서는 hard 후보(서술형 필수 근거에
+  flags가 있는 후보)를 먼저 고른다. 무작위로만 고르면 test 30명에서 hard 질문이 2개뿐이라
+  어려운 평가셋을 따로 보고할 수 없었기 때문. hard 판정은 질문 파일의 hard와 같은 기준이다.
+  중단·교체 질문은 템플릿상 어려운 문장에 들어가지 않아 hard 후보가 없다. 복용 중 질문은 일부 있다
+  (200명 기준 train 23 / val 2 / test 0). 템플릿 변경은 3주차 논의.
+
 실행: python -m src.preprocess.generate_questions [--show P001]
 """
 
@@ -41,15 +52,18 @@ import yaml
 from src.preprocess.generate_patients import ROOT, write_jsonl
 from src.preprocess.normalize import normalize_dose_unit, normalize_frequency
 from src.preprocess.render_records import _josa
+from src.preprocess.split_dataset import SPLITS, load_splits
 
 # ===== 역할2가 정한 설정 (바꾸려면 여기만 고친다) =====
 QUESTIONS_PER_PATIENT = 3
 
-# 파일럿 30명 기준 개수. 환자 수가 바뀌면 같은 비율로 자동 조정한다 (scale_quota).
+# 30명(질문 90개) 기준 개수. 환자 수가 바뀌면 같은 비율로 자동 조정한다 (scale_quota).
+# 분할(train 140 / val 30 / test 30)마다 따로 조정하므로 val·test는 이 숫자 그대로, train은 약 4.7배가 된다.
 # 비율 조정 (2026-11-19): 환자가 실제로 더 궁금해할 "끊은 약" 질문을 늘리고 현재 용량 질문을 줄였다.
 # 비율 조정 (2026-11-21): stop 정답 편향을 없애려고 "복용 중"(continue) 질문을 중단 질문과 같은 수로 넣고,
 #   총 90개를 유지하기 위해 용량·횟수 질문을 줄였다.
-# 약 교체(drug_switch)는 가상 환자 30명 기록에 10건뿐이라 10개가 최대다.
+# 약 교체(drug_switch) 10개는 예전 30명 기록에 교체가 10건뿐이어서 정한 수다. 200명 데이터에서는
+#   모든 환자가 중단 또는 교체를 한 번 이상 가지므로 후보가 충분하지만, 비율은 그대로 유지한다 (2026-11-27).
 # 키는 "후보 묶음" 이름이다. continue는 질문 파일에 question_type "stop"으로 저장된다 (QUESTION_TYPE_OF).
 QUESTION_QUOTA = {
     "current_dose": 10,
@@ -373,6 +387,7 @@ def assign(all_cands: dict[str, dict[str, list[dict]]], quota: dict[str, int],
     """환자당 3개, 유형별 개수(quota)를 최대한 맞추도록 질문을 고른다.
 
     - 후보가 적은 유형부터 고른다.
+    - 각 단계에서 hard 후보(c["hard"])만 먼저 채우고, 남은 개수를 나머지 후보로 채운다 (2026-11-27).
     - 1차: 한 환자 안에서 같은 약(key)을 두 번 묻지 않는다.
     - 2차: 그래도 못 채우면 같은 약을 다른 유형으로 묻는 것까지 허용한다
            (복용 중인 약이 2개뿐인 환자가 있음). 같은 약·같은 유형은 끝까지 금지.
@@ -386,30 +401,32 @@ def assign(all_cands: dict[str, dict[str, list[dict]]], quota: dict[str, int],
     def free(pid):
         return QUESTIONS_PER_PATIENT - len(chosen[pid])
 
-    def options(pid, t, strict):
+    def options(pid, t, strict, hard_only=False):
         def keys(c):
             return {c["key"], c.get("also_key")} - {None}
         used_keys = set().union(*(keys(c) for _, c in chosen[pid])) if chosen[pid] else set()
         used_pairs = {(tt, c["key"]) for tt, c in chosen[pid]}
         return [c for c in all_cands[pid].get(t, [])
-                if (t, c["key"]) not in used_pairs and (not strict or not (keys(c) & used_keys))]
+                if (t, c["key"]) not in used_pairs and (not strict or not (keys(c) & used_keys))
+                and (not hard_only or c.get("hard"))]
 
-    def fill(t, strict):
+    def fill(t, strict, hard_only=False):
         while remaining[t] > 0:
-            pids = [p for p in all_cands if free(p) > 0 and options(p, t, strict)]
+            pids = [p for p in all_cands if free(p) > 0 and options(p, t, strict, hard_only)]
             if not pids:
                 return
             rng.shuffle(pids)
             pids.sort(key=lambda p: (sum(1 for tt, _ in chosen[p] if tt == t), -free(p),
                                      sum(len(options(p, x, strict)) for x in quota)))
             p = pids[0]
-            chosen[p].append((t, rng.choice(options(p, t, strict))))
+            chosen[p].append((t, rng.choice(options(p, t, strict, hard_only))))
             remaining[t] -= 1
 
     order = sorted(quota, key=lambda t: sum(len(c.get(t, [])) for c in all_cands.values()))
     for strict in (True, False):
-        for t in order:
-            fill(t, strict)
+        for hard_only in (True, False):  # hard 후보 먼저, 그다음 나머지 후보
+            for t in order:
+                fill(t, strict, hard_only)
 
     short = sum(remaining.values())
     if short:
@@ -421,6 +438,31 @@ def assign(all_cands: dict[str, dict[str, list[dict]]], quota: dict[str, int],
             short, remaining[t] = remaining[t], 0
             if short == 0:
                 break
+
+    # stop 정답 균형 (2026-11-27): 후보 부족 대체로 "중단"과 "복용 중" 수가 어긋나면,
+    # 많은 쪽 질문을 하나 빼고 그 자리를 용량·횟수·교체 질문으로 채운다. 같아질 때까지 반복.
+    others = [t for t in FALLBACK_ORDER if t not in ("stop", "continue")]
+    while True:
+        n = Counter(t for items in chosen.values() for t, _ in items)
+        if n["stop"] == n["continue"]:
+            break
+        big = "stop" if n["stop"] > n["continue"] else "continue"
+        pids = sorted(p for p in chosen if any(t == big for t, _ in chosen[p]))
+        rng.shuffle(pids)
+        for p in pids:
+            removed = next(x for x in chosen[p] if x[0] == big)
+            chosen[p].remove(removed)
+            for t in others:
+                if options(p, t, strict=False):
+                    chosen[p].append((t, rng.choice(options(p, t, strict=False))))
+                    break
+            else:
+                chosen[p].append(removed)  # 이 환자는 다른 유형으로 못 채움 → 되돌리고 다음 환자
+                continue
+            print(f"[알림] stop 정답 균형: {p}의 {big} 질문 1개를 {t} 질문으로 바꿈")
+            break
+        else:
+            raise ValueError(f"stop 정답 균형을 맞출 수 없음 (중단 {n['stop']}, 복용 중 {n['continue']})")
     return chosen
 
 
@@ -442,8 +484,12 @@ def make_question(pid: str, idx: int, t: str, c: dict, spans_by_rx: dict, texts:
 
 
 def generate_questions(patients: list[dict], record_spans: list[dict], records: list[dict],
-                       seed: int) -> list[dict]:
-    """전체 환자에 대해 질문을 만든다. 같은 입력·seed면 결과가 항상 같다."""
+                       seed: int, splits: dict[str, list[str]] | None = None) -> list[dict]:
+    """전체 환자에 대해 질문을 만든다. 같은 입력·seed면 결과가 항상 같다.
+
+    splits({"train": [...], "val": [...], "test": [...]})를 주면 분할마다 따로 배분해서,
+    각 분할이 같은 유형 비율과 stop 정답 균형을 갖게 한다. 없으면 전체를 한 번에 배분한다.
+    """
     rng = random.Random(seed)
     texts = {r["document_id"]: r["text"] for r in records}
     spans_by_rx: dict[str, list[dict]] = defaultdict(list)
@@ -455,7 +501,22 @@ def generate_questions(patients: list[dict], record_spans: list[dict], records: 
             date_spans[(doc["document_id"], d["visit_id"])] = d
 
     all_cands = {p["patient_id"]: candidates_for_patient(p, spans_by_rx, texts) for p in patients}
-    chosen = assign(all_cands, scale_quota(len(patients)), rng)
+    # hard 후보 표시: 서술형 필수 근거 중 flags 있는 문장이 하나라도 있으면 hard (질문 파일의 hard와 같은 기준)
+    for cands in all_cands.values():
+        for t, lst in cands.items():
+            for c in lst:
+                c["hard"] = any(s["hard"] for s in required_evidence_spans(t, c, spans_by_rx, texts, date_spans)
+                                if s["document_id"].endswith("narrative"))
+    if splits is None:
+        groups = [list(all_cands)]
+    else:
+        missing = set(all_cands) - {pid for ids in splits.values() for pid in ids}
+        if missing:
+            raise ValueError(f"분할 파일에 없는 환자: {sorted(missing)[:5]} (split_dataset.py로 분할을 다시 만들 것)")
+        groups = [[pid for pid in splits[name] if pid in all_cands] for name in SPLITS]
+    chosen: dict[str, list[tuple[str, dict]]] = {}
+    for ids in groups:  # 분할 순서(train → val → test)대로 같은 rng를 이어 쓴다
+        chosen.update(assign({pid: all_cands[pid] for pid in ids}, scale_quota(len(ids)), rng))
 
     questions = []
     type_order = list(QUESTION_QUOTA)
@@ -469,8 +530,10 @@ def generate_questions(patients: list[dict], record_spans: list[dict], records: 
 
 # ===== 검사 =====
 
-def validate_questions(questions: list[dict], patients: list[dict], records: list[dict]) -> None:
-    """생성한 질문이 팀 규칙을 지키는지 검사. 하나라도 어기면 ValueError."""
+def validate_questions(questions: list[dict], patients: list[dict], records: list[dict],
+                       splits: dict[str, list[str]] | None = None) -> None:
+    """생성한 질문이 팀 규칙을 지키는지 검사. 하나라도 어기면 ValueError.
+    splits를 주면 분할마다 stop 정답("중단"·"복용 중") 수가 같은지도 본다."""
     errors = []
     texts = {r["document_id"]: r["text"] for r in records}
     per_patient = Counter(q["patient_id"] for q in questions)
@@ -511,16 +574,32 @@ def validate_questions(questions: list[dict], patients: list[dict], records: lis
     stop_answers = Counter(q["answer"] for q in questions if q["question_type"] == "stop")
     if stop_answers and len(stop_answers) < 2:
         errors.append(f"stop 질문 정답이 한 종류뿐 ({dict(stop_answers)}) — 찍어도 맞히는 유형이 됨")
+    groups = {"전체": None} if splits is None else {name: set(splits[name]) for name in SPLITS}
+    for name, ids in groups.items():
+        c = Counter(q["answer"] for q in questions
+                    if q["question_type"] == "stop" and (ids is None or q["patient_id"] in ids))
+        if c[STOP_ANSWER] != c[CONTINUE_ANSWER]:
+            errors.append(f"{name}: stop 정답 수가 다름 ({STOP_ANSWER} {c[STOP_ANSWER]}, {CONTINUE_ANSWER} {c[CONTINUE_ANSWER]})")
     if errors:
         raise ValueError("질문 검사 실패:\n" + "\n".join(errors))
 
 
-def summarize(questions: list[dict]) -> str:
-    """유형별 개수와 hard 개수 요약."""
+def summarize(questions: list[dict], splits: dict[str, list[str]] | None = None) -> str:
+    """유형별 개수와 hard 개수 요약. splits를 주면 분할별 유형 수도 보여 준다."""
     lines = [f"질문 {len(questions)}개"]
+    type_names = list(dict.fromkeys(QUESTION_TYPE_OF.get(t, t) for t in QUESTION_QUOTA))
     by_type = Counter(q["question_type"] for q in questions)
-    lines.append("유형별: " + ", ".join(f"{t}={by_type[t]}" for t in dict.fromkeys(
-        QUESTION_TYPE_OF.get(t, t) for t in QUESTION_QUOTA)))
+    lines.append("유형별: " + ", ".join(f"{t}={by_type[t]}" for t in type_names))
+    for name in (SPLITS if splits else []):
+        ids = set(splits[name])
+        sub = [q for q in questions if q["patient_id"] in ids]
+        c = Counter(q["question_type"] for q in sub)
+        a = Counter(q["answer"] for q in sub if q["question_type"] == "stop")
+        hard = sum(1 for q in sub
+                   if any(s["hard"] for s in q["required_evidence_spans"] if s["document_id"].endswith("narrative")))
+        lines.append(f"  {name} ({len(ids)}명, {len(sub)}개): " + ", ".join(f"{t}={c[t]}" for t in type_names)
+                     + f" / stop 정답 {STOP_ANSWER}={a[STOP_ANSWER]}, {CONTINUE_ANSWER}={a[CONTINUE_ANSWER]}"
+                     + f" / 서술형 hard={hard}")
     stop_answers = Counter(q["answer"] for q in questions if q["question_type"] == "stop")
     lines.append("stop 정답: " + ", ".join(f"{a}={n}" for a, n in stop_answers.items()))
     for fmt in ("narrative", "table"):
@@ -555,11 +634,17 @@ def main() -> None:
             return [json.loads(line) for line in f if line.strip()]
 
     patients, record_spans, records = read("patients"), read("record_spans"), read("records")
-    questions = generate_questions(patients, record_spans, records, cfg["seed"])
-    validate_questions(questions, patients, records)
+    # 환자 분할: 모든 작업자가 같은 분할 파일을 쓴다 (CLAUDE.md). 없으면 전체를 한 번에 배분.
+    try:
+        splits = load_splits(ROOT / paths["splits_dir"])
+    except FileNotFoundError:
+        print("[알림] 분할 파일이 없어 전체 환자를 한 번에 배분합니다")
+        splits = None
+    questions = generate_questions(patients, record_spans, records, cfg["seed"], splits)
+    validate_questions(questions, patients, records, splits)
     write_jsonl(ROOT / paths["questions"], questions)
     print(f"저장: {paths['questions']} (검사 통과)\n")
-    print(summarize(questions))
+    print(summarize(questions, splits))
 
     texts = {r["document_id"]: r["text"] for r in records}
     for q in questions:
