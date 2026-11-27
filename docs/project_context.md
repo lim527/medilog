@@ -72,9 +72,9 @@
 
 담당자 이름은 `README.md`의 역할 분담 표에 적는다.
 
-## 6. 현재 진행 상황 (2026-11-24 기준)
+## 6. 현재 진행 상황 (2026-11-27 기준)
 
-- 데이터 규모 (`feat/data-200` 브랜치, main 머지 전)
+- 데이터 규모 (PR #10으로 main 머지됨)
 
   | 그룹 | 환자 | 방문 | 처방 | 서술형 평균 토큰 | 표형 평균 토큰 |
   | --- | --- | --- | --- | --- | --- |
@@ -88,20 +88,19 @@
   - 분할: 그룹별 층화 70/15/15 → train 140 / val 30 / test 30 (각 split에 두 그룹이 반씩)
 - 완료 (main 머지됨)
   - 약물 목록 30종, 가상 환자·문서 생성과 검사 (`generate_patients.py`, `render_records.py`, `validate_records.py`)
-  - 평가 질문 생성 (`generate_questions.py`) — 현재 `questions.jsonl`은 예전 30명 기준 90개
+  - 평가 질문 생성 (`generate_questions.py`) — `questions.jsonl`은 200명 기준 600개
   - 정규화 중 날짜·용량·횟수 (`normalize.py`)
   - Fixed-size 청킹, 임베딩·인덱스·검색, RAG 답변 생성, 검색·답변 평가 (`src/retrieval/`, `src/evaluation/`)
-- 브랜치에서 진행 중 (main 머지 전)
-  - 환자 단위 분할 (`feat/split-dataset` → `feat/data-200`에서 그룹별 층화로 변경)
-  - 가상 환자 200명·2그룹 (`feat/data-200`)
-  - A안 경계 라벨 생성, R0 (`feat/boundary-labels`)
+  - A안 경계 라벨 생성, R0, 공통 문장 분리 함수 (PR #9, `feat/boundary-labels`). 200명 데이터 기준 경계 샘플 19,623개 (1: 10,728 / 0: 8,895 / ambiguous: 0)
+  - 가상 환자 200명·2그룹, 그룹별 층화 환자 단위 분할 (PR #10, `feat/data-200`)
+  - 200명 기준 평가 질문 600개 재생성 (PR #12, `feat/questions-200`, 역할2). split마다 hard 후보 우선 배분 → 서술형 hard train 85 / val 18 / test 18. 보조 지표 `relation_complete_no_date`(날짜 제외 관계 완전성) 추가
 - 아직 안 함 (뼈대만 있음)
   - 텍스트 정규화 중 `normalize_text`
   - Structure-aware·규칙 기반(B안)·학습 기반(A안) 청킹, A안 학습 (`train_boundary.py`), 오류 분석 (`analyze_errors.py`)
-- 200명 데이터로 바꾼 뒤 해야 할 일
+- 200명 데이터로 바꾼 뒤 해야 할 일 (각 담당이 후속 갱신)
   - 평가 질문 다시 생성 (환자당 3개 → 600개) — `feat/questions-200`에서 완료 (분할별 배분, 2026-11-27)
   - 인덱스 다시 생성 (전체 토큰 약 13배)
-  - 데이터 개수를 숫자로 박아 둔 테스트 갱신 (`tests/test_full_index.py`, `feat/boundary-labels`의 `tests/test_make_boundary_labels.py`)
+  - 데이터 개수를 숫자로 박아 둔 테스트 갱신 (`tests/test_full_index.py`, `tests/test_make_boundary_labels.py`)
 
 ## 7. 팀 결정 (2026-11-18)
 
@@ -137,8 +136,13 @@
   - flags(`shared_attribute`, `multi_rx_sentence`, `prior_reference`)는 라벨 판단과 별개로 그대로 유지한다 (질문 hard 표시·오류 분석용). 다중 처방·공통 속성 문장도 위 집합 비교로 판단한다.
   - `ambiguous`는 이진 분류 학습에서 제외하고, 최종 평가에서는 빼지 않고 "어려운 평가 집합"으로 따로 보고한다.
   - 같은 방문의 두 번째 이후 청크에는 날짜 문장이 없다. 날짜 연결은 A2(날짜·약물 정보 추가)나 청크 메타데이터 머리말에서 다룬다.
-  - 현재 데이터는 위 규칙으로 ambiguous가 0개다. 어려운 평가셋은 경계 라벨이 아니라 질문의 hard 표시(근거 span에 flags가 있는 질문)로 구성한다. 진짜 애매한 경계는 필요하면 2주차에 held_out 템플릿으로 추가 검토.
+  - 현재 데이터(200명)는 위 규칙으로 ambiguous가 0개다. 어려운 평가셋은 경계 라벨이 아니라 질문의 hard 표시(근거 span에 flags가 있는 질문)로 구성한다. 진짜 애매한 경계는 필요하면 2주차에 held_out 템플릿으로 추가 검토.
   - 이전 값과 현재 값을 한 문장에 함께 쓴 문장(예: "20mg에서 40mg으로 증량하였다") → 이전 처방 참조가 아니라 일반 처방 문장
-- 할 일
-  - R0(`simple_rule_chunker.py`)의 offsets 인자 제거 → 원문 텍스트만 입력으로 사용
-  - 공통 문장 분리 함수 하나로 경계 라벨 생성과 추론을 통일하고, gold 문장 경계와의 일치율을 측정
+  - 완료 (PR #9): R0(`simple_rule_chunker.py`)는 offsets 인자 없이 원문 텍스트만 입력으로 쓴다. 경계 라벨 생성과 추론은 공통 문장 분리 함수(`src/chunking/sentence_splitter.py`) 하나를 쓰고, gold 문장 경계와의 일치율은 서술형·표형 모두 100% (`evaluate_sentence_split.py`).
+- 머지·평가 진행 (2026-11-26~27)
+  - 머지 순서: 데이터 PR을 먼저 머지하고, 질문(`feat/questions-200`)·인덱스·테스트는 각 담당이 후속으로 갱신한다.
+  - R0 정의(처방 1건 = 청크 1개)는 유지한다. 날짜를 뺀 관계 완전성을 보조 지표로 함께 보고한다 (역할2가 평가 코드에 추가).
+  - 질문·인덱스를 200명 기준으로 갱신하기 전까지는 확장 데이터로 검색·RAG 평가를 하지 않는다.
+  - 어려운 평가셋: split마다 hard 후보 우선 배분으로 해결 (test 서술형 hard 2 → 18). 중단·복용 중·교체 질문은 템플릿상 hard가 없다 (한계).
+  - 노션 블록 제한 때문에 공통 규칙의 최신 기준은 이 문서와 `CLAUDE.md`로 한다.
+  - 리뷰: PR은 앞뒤 담당자가 리뷰하고, 팀장이 마지막으로 확인한 뒤 머지한다.
