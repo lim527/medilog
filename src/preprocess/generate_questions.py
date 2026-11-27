@@ -29,6 +29,10 @@ docs/schemas.md 2장 "평가 질문" 스키마에 맞는 질문을 만든다. LL
   같은 유형 비율을 갖고, stop 질문의 "중단"·"복용 중" 수가 분할마다 같아진다.
   최종 비교는 test 30명 질문(90개)으로 하므로 test 안에서도 비율이 맞아야 하기 때문.
 - 분할 파일이 없으면 전체 환자를 한 번에 배분한다 (예전 방식).
+- hard 후보 우선 (2026-11-27): 유형별 개수는 그대로 두고, 같은 유형 안에서는 hard 후보(서술형 필수 근거에
+  flags가 있는 후보)를 먼저 고른다. 무작위로만 고르면 test 30명에서 hard 질문이 2개뿐이라
+  어려운 평가셋을 따로 보고할 수 없었기 때문. hard 판정은 질문 파일의 hard와 같은 기준이다.
+  중단·복용 중·교체 질문은 템플릿상 hard 후보가 거의 없어서 이 규칙으로 늘지 않는다 (3주차 논의).
 
 실행: python -m src.preprocess.generate_questions [--show P001]
 """
@@ -382,6 +386,7 @@ def assign(all_cands: dict[str, dict[str, list[dict]]], quota: dict[str, int],
     """환자당 3개, 유형별 개수(quota)를 최대한 맞추도록 질문을 고른다.
 
     - 후보가 적은 유형부터 고른다.
+    - 각 단계에서 hard 후보(c["hard"])만 먼저 채우고, 남은 개수를 나머지 후보로 채운다 (2026-11-27).
     - 1차: 한 환자 안에서 같은 약(key)을 두 번 묻지 않는다.
     - 2차: 그래도 못 채우면 같은 약을 다른 유형으로 묻는 것까지 허용한다
            (복용 중인 약이 2개뿐인 환자가 있음). 같은 약·같은 유형은 끝까지 금지.
@@ -395,30 +400,32 @@ def assign(all_cands: dict[str, dict[str, list[dict]]], quota: dict[str, int],
     def free(pid):
         return QUESTIONS_PER_PATIENT - len(chosen[pid])
 
-    def options(pid, t, strict):
+    def options(pid, t, strict, hard_only=False):
         def keys(c):
             return {c["key"], c.get("also_key")} - {None}
         used_keys = set().union(*(keys(c) for _, c in chosen[pid])) if chosen[pid] else set()
         used_pairs = {(tt, c["key"]) for tt, c in chosen[pid]}
         return [c for c in all_cands[pid].get(t, [])
-                if (t, c["key"]) not in used_pairs and (not strict or not (keys(c) & used_keys))]
+                if (t, c["key"]) not in used_pairs and (not strict or not (keys(c) & used_keys))
+                and (not hard_only or c.get("hard"))]
 
-    def fill(t, strict):
+    def fill(t, strict, hard_only=False):
         while remaining[t] > 0:
-            pids = [p for p in all_cands if free(p) > 0 and options(p, t, strict)]
+            pids = [p for p in all_cands if free(p) > 0 and options(p, t, strict, hard_only)]
             if not pids:
                 return
             rng.shuffle(pids)
             pids.sort(key=lambda p: (sum(1 for tt, _ in chosen[p] if tt == t), -free(p),
                                      sum(len(options(p, x, strict)) for x in quota)))
             p = pids[0]
-            chosen[p].append((t, rng.choice(options(p, t, strict))))
+            chosen[p].append((t, rng.choice(options(p, t, strict, hard_only))))
             remaining[t] -= 1
 
     order = sorted(quota, key=lambda t: sum(len(c.get(t, [])) for c in all_cands.values()))
     for strict in (True, False):
-        for t in order:
-            fill(t, strict)
+        for hard_only in (True, False):  # hard 후보 먼저, 그다음 나머지 후보
+            for t in order:
+                fill(t, strict, hard_only)
 
     short = sum(remaining.values())
     if short:
@@ -493,6 +500,12 @@ def generate_questions(patients: list[dict], record_spans: list[dict], records: 
             date_spans[(doc["document_id"], d["visit_id"])] = d
 
     all_cands = {p["patient_id"]: candidates_for_patient(p, spans_by_rx, texts) for p in patients}
+    # hard 후보 표시: 서술형 필수 근거 중 flags 있는 문장이 하나라도 있으면 hard (질문 파일의 hard와 같은 기준)
+    for cands in all_cands.values():
+        for t, lst in cands.items():
+            for c in lst:
+                c["hard"] = any(s["hard"] for s in required_evidence_spans(t, c, spans_by_rx, texts, date_spans)
+                                if s["document_id"].endswith("narrative"))
     if splits is None:
         groups = [list(all_cands)]
     else:
