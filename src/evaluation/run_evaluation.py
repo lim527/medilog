@@ -285,6 +285,10 @@ def main(chunk_methods=None):
                 print(f"\n[Top-{k}]")
                 print(f"Recall@{k}: {summary['all']['evidence_recall']:.4f}")
                 print(f"관계 완전성: {summary['all']['relation_complete']:.4f}")
+                no_date = summary["all"].get("relation_complete_no_date")
+                if no_date is not None:
+                    # 보조 지표: 날짜 문장을 뺀 관계 완전성 (evaluate_retrieval.py 모듈 설명 참고)
+                    print(f"관계 완전성(날짜 제외, 보조): {no_date:.4f}")
                 print(
                     f"Distractor Contamination: "
                     f"{summary['all']['distractor_contamination']:.4f}"

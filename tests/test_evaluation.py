@@ -18,7 +18,7 @@ from src.evaluation.evaluate_answers import (
     is_mislink_error, join_with_retrieval, match_answer,
 )
 from src.evaluation.evaluate_retrieval import (
-    compute_recall_at_k, compute_relation_completeness, evaluate_retrieval,
+    compute_recall_at_k, compute_relation_completeness, evaluate_retrieval, summarize_rows,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -248,3 +248,94 @@ def test_recall_ignores_date_only_hit(questions):
              for i, s in enumerate(q["required_evidence_spans"]) if s["document_id"].endswith("narrative")]
     assert compute_recall_at_k(every, q, len(every), "narrative") == 1.0
     assert compute_relation_completeness(every, q, "narrative")
+
+
+# ---------------------------------------------------------------------------
+# 보조 지표: 날짜 제외 관계 완전성 (2026-11-27)
+# ---------------------------------------------------------------------------
+
+def _req_q(spans):
+    return {"qid": "PX-Q1", "patient_id": "PX", "question_type": "dose_history", "distractor_rx_ids": [],
+            "gold_evidence_spans": [{k: v for k, v in s.items() if k != "roles"} for s in spans if s["roles"] != ["date"]],
+            "required_evidence_spans": spans}
+
+
+DATE = {"document_id": "PX-narrative", "start": 0, "end": 10, "hard": False, "roles": ["date"]}
+VALUE = {"document_id": "PX-narrative", "start": 50, "end": 70, "hard": False, "roles": ["value"]}
+DRUG = {"document_id": "PX-narrative", "start": 30, "end": 49, "hard": False, "roles": ["drug", "relation"]}
+
+
+def _chunk(cid, start, end):
+    return {"chunk_id": cid, "chunk_method": "simple_rule", "document_id": "PX-narrative",
+            "start": start, "end": end, "token_count": 1}
+
+
+def test_no_date_relation_ignores_date_only_span():
+    # 날짜는 머리말 청크로 떨어지고 처방 청크만 검색된 경우 (R0에서 관계 완전성이 0이 되던 상황)
+    q = _req_q([DATE, DRUG, VALUE])
+    rx_chunk = [_chunk("C2", 30, 70)]
+    assert not compute_relation_completeness(rx_chunk, q, "narrative")
+    assert compute_relation_completeness(rx_chunk, q, "narrative", exclude_date=True)
+
+
+def test_no_date_relation_still_needs_every_other_span():
+    q = _req_q([DATE, DRUG, VALUE])
+    only_value = [_chunk("C2", 50, 70)]
+    assert not compute_relation_completeness(only_value, q, "narrative", exclude_date=True)
+
+
+def test_no_date_relation_keeps_span_with_date_and_other_role():
+    # 날짜와 정답 값이 한 문장인 span은 빼지 않는다
+    mixed = {**VALUE, "start": 0, "end": 40, "roles": ["date", "value"]}
+    q = _req_q([mixed])
+    assert not compute_relation_completeness([_chunk("C1", 20, 40)], q, "narrative", exclude_date=True)
+
+
+def test_no_date_relation_in_rows_and_summary():
+    q = _req_q([DATE, DRUG, VALUE])
+    out = evaluate_retrieval([q], lambda q, k: [_chunk("C2", 30, 70)], [1], "narrative", {},
+                             chunk_method="simple_rule")
+    row = out["rows"][0]
+    assert row["relation_complete"] == 0 and row["relation_complete_no_date"] == 1
+    assert out["summary"][1]["all"]["relation_complete_no_date"] == 1.0
+
+
+def test_no_date_relation_never_above_official_rule(questions):
+    # 날짜 제외 지표는 관계 완전성보다 항상 크거나 같다 (조건이 더 적으므로)
+    q = questions[0]
+    every = [{"chunk_id": f"C{i}", "document_id": s["document_id"], "start": s["start"], "end": s["end"]}
+             for i, s in enumerate(q["required_evidence_spans"]) if s["document_id"].endswith("narrative")]
+    for n in range(len(every) + 1):
+        top = every[:n] or [{"chunk_id": "X", "document_id": f"{q['patient_id']}-narrative", "start": 0, "end": 0}]
+        full = compute_relation_completeness(top, q, "narrative")
+        no_date = compute_relation_completeness(top, q, "narrative", exclude_date=True)
+        assert no_date >= full
+
+
+def _old_row(qid, k, recall, rel):
+    """보조 지표가 생기기 전 파일럿 결과 행 (relation_complete_no_date 필드 없음)."""
+    return {"qid": qid, "patient_id": qid.split("-")[0], "question_type": "current_dose",
+            "chunk_method": "fixed_256", "doc_format": "narrative", "k": k, "hard": 0, "has_distractor": 1,
+            "retrieved_chunk_ids": ["C1"], "retrieved_token_count": 100, "evidence_recall": recall,
+            "relation_complete": rel, "rx_evidence_complete": rel, "distractor_contamination": 0}
+
+
+def test_summarize_old_rows_without_no_date_metric():
+    # 회귀 테스트 (역할3 리뷰): 예전 결과를 다시 집계해도 KeyError 없이 기존 지표는 그대로, 보조 지표는 None
+    rows = [_old_row("P001-Q1", 1, 1, 1), _old_row("P002-Q1", 1, 0, 0)]
+    out = summarize_rows(rows)[1]["all"]
+    assert out["evidence_recall"] == 0.5 and out["relation_complete"] == 0.5
+    assert out["relation_complete_no_date"] is None
+
+
+def test_summarize_mixed_rows_no_date_is_none():
+    # 새 행과 예전 행이 섞이면 분모가 달라지므로 보조 지표는 내지 않는다
+    rows = [_old_row("P001-Q1", 1, 1, 1), {**_old_row("P002-Q1", 1, 0, 0), "relation_complete_no_date": 1}]
+    out = summarize_rows(rows)[1]["all"]
+    assert out["relation_complete"] == 0.5 and out["relation_complete_no_date"] is None
+
+
+def test_summarize_new_rows_has_no_date_metric():
+    rows = [{**_old_row("P001-Q1", 1, 1, 0), "relation_complete_no_date": 1},
+            {**_old_row("P002-Q1", 1, 0, 0), "relation_complete_no_date": 0}]
+    assert summarize_rows(rows)[1]["all"]["relation_complete_no_date"] == 0.5
