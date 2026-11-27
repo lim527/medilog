@@ -13,6 +13,7 @@ MediLog 프로젝트에서 공통으로 쓰는 JSON 스키마 3종을 정리한 
 ```json
 {
   "patient_id": "P001",
+  "group": "standard",
   "visits": [
     {
       "visit_id": "P001-V1",
@@ -38,6 +39,14 @@ MediLog 프로젝트에서 공통으로 쓰는 JSON 스키마 3종을 정리한 
 ```
 
 필드 설명:
+- `group`: 환자 그룹. `configs/default.yaml`의 `patient_generation.groups`에 정의된 이름 중 하나.
+
+  | 값 | 방문 횟수 | 인원 | 목적 |
+  | --- | --- | --- | --- |
+  | `standard` | 3~6회 | 100명 | 일반 그룹 |
+  | `long` | 8~12회 | 100명 | 긴 기록 그룹 (서술형 문서 약 1000토큰 이상) |
+
+  그룹은 환자 ID와 무관하게 섞어서 배정한다 (ID만 보고 그룹을 알 수 없음). 정답 파일에만 있고 문서 본문(`records.jsonl`)에는 넣지 않는다. 평가에서 그룹별 지표를 볼 때, 분할 코드가 층화할 때 쓴다.
 - `drug_id`, `drug`: `configs/drug_list.csv`의 `drug_id`, `name`.
 - `freq`: `1일 1회` / `1일 2회` / `1일 3회` / `필요시` 중 하나.
 - `timing`: 약물 목록의 `timing` 값 (비어 있으면 `null`).
@@ -94,6 +103,27 @@ flags는 문장 단위로 붙는다. 같은 처방이라도 문장마다 flags�
 - `exclusive_group`이 같은 약은 한 환자에게 동시에(같은 방문에) 처방하지 않는다.
 - `thyroid_hypo`(갑상선기능저하증)와 `thyroid_hyper`(갑상선기능항진증) 약은 한 환자에게 같이 처방하지 않는다.
 - 같은 `exclusive_group` 안에서 방문 사이에 약을 바꾸는 것은 허용한다 (`drug_switch`).
+
+## 1-2. 환자 단위 분할 (`data/splits/patient_split.json`)
+
+`src/preprocess/split_dataset.py`가 만든다. 모든 작업자가 이 파일 하나를 공통으로 쓴다 (각자 다시 분할하지 않음).
+
+```json
+{
+  "seed": 42,
+  "ratios": {"train": 0.7, "val": 0.15, "test": 0.15},
+  "train": ["P001", "P003", "..."],
+  "val": ["P002", "..."],
+  "test": ["P005", "..."]
+}
+```
+
+필드 설명:
+- `seed`, `ratios`: 분할에 쓴 `configs/default.yaml`의 `seed`, `split.ratios` (어떤 설정으로 만든 파일인지 확인용).
+- `train` / `val` / `test`: 환자 id 목록 (정렬됨). 세 목록은 서로 겹치지 않고, 합치면 `patients.jsonl`의 전체 환자와 같다.
+- 층화: `patients.jsonl`의 `group`별로 따로 섞고 같은 비율로 나눈다. 그룹마다 train = round(n × 0.7), val = round(n × 0.15), 나머지는 test (현재 그룹별 100명 → 70/15/15, 전체 140/30/30).
+- `group`은 이 파일에 넣지 않는다 (청킹·검색 쪽 코드도 이 파일을 읽으므로). 분할 코드는 CLAUDE.md 예외 규칙에 따라 `patients.jsonl`에서 `patient_id`와 `group`만 읽는다.
+- 읽기: `split_dataset.load_splits(paths.splits_dir)` → `{"train": [...], "val": [...], "test": [...]}`.
 
 ## 2. 평가 질문 (`data/evaluation/questions.jsonl`)
 

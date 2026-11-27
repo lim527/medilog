@@ -16,11 +16,12 @@ from typing import Any
 
 STATUSES = {"new", "maintain", "dose_change", "drug_switch", "stop"}
 THYROID_GROUPS = {"thyroid_hypo", "thyroid_hyper"}
-HARD_CASES = ["dose_change", "drug_switch", "stop", "poly4", "confusable", "freq_only"]
+HARD_CASES = ["dose_change", "drug_switch", "stop", "stop_or_switch", "poly4", "confusable", "freq_only"]
 HARD_CASE_NAMES = {
     "dose_change": "dose_change 있음",
     "drug_switch": "drug_switch 있음",
     "stop": "stop 있음",
+    "stop_or_switch": "stop 또는 drug_switch 있음 (모든 환자 필수)",
     "poly4": "한 방문 약 4개 이상",
     "confusable": "혼동 쌍(confusable_with)을 같은 방문에 함께 복용",
     "freq_only": "횟수만 바뀐 dose_change",
@@ -46,6 +47,8 @@ def hard_cases(patient: dict[str, Any], drugs: dict[str, dict]) -> set[str]:
         for rx in v["prescriptions"]:
             if rx["status"] in ("dose_change", "drug_switch", "stop"):
                 found.update([rx["status"], "any_change"])
+            if rx["status"] in ("drug_switch", "stop"):
+                found.add("stop_or_switch")
             if rx["status"] == "dose_change":
                 # previous_rx_id가 잘못된 경우는 validate_patient가 오류로 모으므로 여기서는 건너뛴다
                 prev = rx_by_id.get(rx["previous_rx_id"])
@@ -127,14 +130,33 @@ def validate_patient(patient: dict[str, Any], drugs: dict[str, dict], end_date: 
 
     if THYROID_GROUPS <= groups_ever:
         err(f"{pid}: thyroid_hypo와 thyroid_hyper 약이 같이 처방됨")
-    if "any_change" not in hard_cases(patient, drugs):
+    cases = hard_cases(patient, drugs)
+    if "any_change" not in cases:
         err(f"{pid}: maintain이 아닌 변화(dose_change/drug_switch/stop)가 한 번도 없음")
+    if "stop_or_switch" not in cases:
+        err(f"{pid}: stop 또는 drug_switch가 한 번도 없음")
     return errors
 
 
-def validate_patients(patients: list[dict[str, Any]], drugs: dict[str, dict], end_date: date) -> None:
-    """전체 환자를 검사하고, 오류가 하나라도 있으면 ValueError를 낸다."""
+def validate_patients(patients: list[dict[str, Any]], drugs: dict[str, dict], end_date: date,
+                      groups: list[dict] | None = None) -> None:
+    """전체 환자를 검사하고, 오류가 하나라도 있으면 ValueError를 낸다.
+
+    groups: configs/default.yaml의 patient_generation.groups. 주면 그룹 이름·인원·방문 횟수 범위도 검사한다.
+    """
     errors = []
+    if groups is not None:
+        spec = {g["name"]: g for g in groups}
+        n_by_group = Counter(p.get("group") for p in patients)
+        for name, g in spec.items():
+            if n_by_group[name] != g["n"]:
+                errors.append(f"그룹 {name} 환자가 {n_by_group[name]}명 (설정 {g['n']}명)")
+        for p in patients:
+            g = spec.get(p.get("group"))
+            if g is None:
+                errors.append(f"{p['patient_id']}: 알 수 없는 그룹 {p.get('group')}")
+            elif not g["visits"][0] <= len(p["visits"]) <= g["visits"][1]:
+                errors.append(f"{p['patient_id']}: 방문 {len(p['visits'])}회가 그룹 {g['name']} 범위 {g['visits']} 밖")
     rx_ids = [rx["rx_id"] for p in patients for v in p["visits"] for rx in v["prescriptions"]]
     dup = [r for r, c in Counter(rx_ids).items() if c > 1]
     if dup:
@@ -156,8 +178,13 @@ def summarize(patients: list[dict[str, Any]], drugs: dict[str, dict]) -> str:
     status = Counter(rx["status"] for v in visits for rx in v["prescriptions"])
     per_visit = Counter(sum(rx["status"] != "stop" for rx in v["prescriptions"]) for v in visits)
     hard = Counter(c for p in patients for c in hard_cases(p, drugs))
+    by_group = {}
+    for p in patients:
+        by_group.setdefault(p.get("group"), []).append(len(p["visits"]))
     lines = [
         f"환자 수: {len(patients)}",
+        "그룹별 환자 수(방문 횟수 최소~최대): " + ", ".join(
+            f"{g}={len(v)}명({min(v)}~{max(v)}회)" for g, v in sorted(by_group.items(), key=lambda x: str(x[0]))),
         f"방문 수: {len(visits)}",
         "status별 개수: " + ", ".join(f"{s}={status[s]}" for s in
                                      ["new", "maintain", "dose_change", "drug_switch", "stop"]),
