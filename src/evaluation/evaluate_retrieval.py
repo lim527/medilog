@@ -19,9 +19,11 @@ search.py가 찾은 Top-K 청크가 정답 근거를 포함하는지 평가한�
     · 관계 완전성(relation_complete): 필수 근거를 전부 덮으면 1
     · 보조 지표: 날짜 제외 관계 완전성(relation_complete_no_date, 2026-11-27):
       날짜 역할만 가진 필수 근거(roles == ["date"])를 빼고 나머지(정답 값·약 이름·이전/현재 관계)를
-      전부 덮으면 1. 처방 1건 = 청크 1개인 R0처럼 날짜 문장이 머리말 청크로 떨어지는 방법에서
-      "처방 속성끼리의 관계는 지켰는가"를 따로 보기 위한 것이다. 모든 청킹 방법에 똑같이 계산하고,
+      전부 덮으면 1. 처방 1건 = 청크 1개인 R0처럼 날짜 문장이 처방과 다른 청크(머리말)로 분리되는
+      방법에서는, Top-K에 날짜 청크가 함께 검색되지 않으면 관계 완전성이 0이 된다 (함께 검색되면 1).
+      이때 "처방 속성끼리의 관계는 지켰는가"를 따로 보기 위한 것이다. 모든 청킹 방법에 똑같이 계산하고,
       공식 지표는 여전히 relation_complete다 (보조 지표는 옆에 함께 보고한다).
+      이 필드가 생기기 전의 결과 행(예: 파일럿 검색 결과)을 다시 집계하면 보조 지표는 None(미산출)으로 둔다.
     · 어려운 평가셋(hard): 필수 근거 중 flags 있는 문장이 하나라도 있으면
   - 처방 전체 근거(gold_evidence_spans): 정답 처방에 연결된 문장 전부. 참고 지표
     rx_evidence_complete와 혼입 판정(정답과 같은 위치 제외)에만 쓴다.
@@ -266,13 +268,26 @@ def evaluate_retrieval(questions: list[dict[str, Any]],
     return {"rows": rows, "summary": summarize_rows(rows)}
 
 
+# 나중에 추가된 보조 지표: 예전 결과 행에는 없을 수 있다 (2026-11-27, 역할3 리뷰)
+OPTIONAL_METRICS = ("relation_complete_no_date",)
+
+
+def _optional_mean(rs: list[dict[str, Any]], key: str) -> float | None:
+    """보조 지표 평균. 행 하나라도 값이 없으면(예전 결과) None으로 둔다.
+    일부 행만으로 평균을 내면 공식 지표와 분모가 달라져 비교가 틀어지기 때문."""
+    if not rs or any(r.get(key) is None for r in rs):
+        return None
+    return round(mean(r[key] for r in rs), 4)
+
+
 def _metric_means(rs: list[dict[str, Any]]) -> dict[str, float | None]:
-    """지표 평균. 혼입률은 distractor가 있는 질문만 분모로 쓴다 (없는 질문은 항상 0이라 희석됨)."""
+    """지표 평균. 혼입률은 distractor가 있는 질문만 분모로 쓴다 (없는 질문은 항상 0이라 희석됨).
+    보조 지표(OPTIONAL_METRICS)는 값이 없는 예전 결과 행이 섞여 있으면 None (미산출)."""
     with_d = [r for r in rs if r["has_distractor"]]
     return {
         "evidence_recall": round(mean(r["evidence_recall"] for r in rs), 4),
         "relation_complete": round(mean(r["relation_complete"] for r in rs), 4),
-        "relation_complete_no_date": round(mean(r["relation_complete_no_date"] for r in rs), 4),
+        **{key: _optional_mean(rs, key) for key in OPTIONAL_METRICS},
         "rx_evidence_complete": round(mean(r["rx_evidence_complete"] for r in rs), 4),
         "distractor_contamination": round(mean(r["distractor_contamination"] for r in with_d), 4) if with_d else None,
         "retrieved_token_count": round(mean(r["retrieved_token_count"] for r in rs), 1),

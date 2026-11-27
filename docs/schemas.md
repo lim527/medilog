@@ -248,7 +248,7 @@ jsonl 한 줄 = 한 질문 × 한 실험 조건.
 | `retrieved_token_count` | 검색된 Top-K 청크 전체의 토큰 수 합 (`compute_retrieved_context_token_count` 결과) |
 | `evidence_recall` | 필수 근거 중 정답 값 문장(`roles`에 `value`)이 검색 결과에 하나라도 포함되면 1, 아니면 0 (`compute_recall_at_k`의 질문 단위 값) |
 | `relation_complete` | 관계 완전성: 필수 근거(`required_evidence_spans`)가 전부 포함되면 1, 아니면 0 (`compute_relation_completeness`) |
-| `relation_complete_no_date` | 보조 지표: 날짜 역할만 가진 필수 근거(`roles == ["date"]`)를 뺀 나머지가 전부 포함되면 1 (`compute_relation_completeness(..., exclude_date=True)`). 날짜가 머리말 청크로 떨어지는 R0 같은 방법을 위해 추가했고, 모든 청킹 방법에 똑같이 계산해 `relation_complete` 옆에 함께 보고한다 (2026-11-27) |
+| `relation_complete_no_date` | 보조 지표: 날짜 역할만 가진 필수 근거(`roles == ["date"]`)를 뺀 나머지가 전부 포함되면 1 (`compute_relation_completeness(..., exclude_date=True)`). 날짜 문장이 처방과 다른 청크로 분리되는 R0 같은 방법은 Top-K에 날짜 청크가 함께 검색되지 않으면 `relation_complete`가 0이 되므로 추가했고, 모든 청킹 방법에 똑같이 계산해 `relation_complete` 옆에 함께 보고한다. 이 필드가 없는 예전 결과 행을 집계하면 요약값은 `None`(미산출) (2026-11-27) |
 | `rx_evidence_complete` | 참고용: 처방 전체 근거(`gold_evidence_spans`)가 전부 포함되면 1 |
 | `distractor_contamination` | 혼입: 검색 결과에 `distractor_rx_ids` 근거가 포함되면 1, 아니면 0 (`compute_distractor_contamination`) |
 | `generated_answer` | 생성된 답변 문자열 |

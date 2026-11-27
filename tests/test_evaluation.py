@@ -18,7 +18,7 @@ from src.evaluation.evaluate_answers import (
     is_mislink_error, join_with_retrieval, match_answer,
 )
 from src.evaluation.evaluate_retrieval import (
-    compute_recall_at_k, compute_relation_completeness, evaluate_retrieval,
+    compute_recall_at_k, compute_relation_completeness, evaluate_retrieval, summarize_rows,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -310,3 +310,32 @@ def test_no_date_relation_never_above_official_rule(questions):
         full = compute_relation_completeness(top, q, "narrative")
         no_date = compute_relation_completeness(top, q, "narrative", exclude_date=True)
         assert no_date >= full
+
+
+def _old_row(qid, k, recall, rel):
+    """보조 지표가 생기기 전 파일럿 결과 행 (relation_complete_no_date 필드 없음)."""
+    return {"qid": qid, "patient_id": qid.split("-")[0], "question_type": "current_dose",
+            "chunk_method": "fixed_256", "doc_format": "narrative", "k": k, "hard": 0, "has_distractor": 1,
+            "retrieved_chunk_ids": ["C1"], "retrieved_token_count": 100, "evidence_recall": recall,
+            "relation_complete": rel, "rx_evidence_complete": rel, "distractor_contamination": 0}
+
+
+def test_summarize_old_rows_without_no_date_metric():
+    # 회귀 테스트 (역할3 리뷰): 예전 결과를 다시 집계해도 KeyError 없이 기존 지표는 그대로, 보조 지표는 None
+    rows = [_old_row("P001-Q1", 1, 1, 1), _old_row("P002-Q1", 1, 0, 0)]
+    out = summarize_rows(rows)[1]["all"]
+    assert out["evidence_recall"] == 0.5 and out["relation_complete"] == 0.5
+    assert out["relation_complete_no_date"] is None
+
+
+def test_summarize_mixed_rows_no_date_is_none():
+    # 새 행과 예전 행이 섞이면 분모가 달라지므로 보조 지표는 내지 않는다
+    rows = [_old_row("P001-Q1", 1, 1, 1), {**_old_row("P002-Q1", 1, 0, 0), "relation_complete_no_date": 1}]
+    out = summarize_rows(rows)[1]["all"]
+    assert out["relation_complete"] == 0.5 and out["relation_complete_no_date"] is None
+
+
+def test_summarize_new_rows_has_no_date_metric():
+    rows = [{**_old_row("P001-Q1", 1, 1, 0), "relation_complete_no_date": 1},
+            {**_old_row("P002-Q1", 1, 0, 0), "relation_complete_no_date": 0}]
+    assert summarize_rows(rows)[1]["all"]["relation_complete_no_date"] == 0.5
