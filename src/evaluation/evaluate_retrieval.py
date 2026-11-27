@@ -17,6 +17,11 @@ search.py가 찾은 Top-K 청크가 정답 근거를 포함하는지 평가한�
     (정답 값 / 약 이름 / 이전·현재 관계 / 그 방문 날짜). 공식 지표는 이것을 기준으로 한다.
     · Recall@K: 정답 값 문장(roles에 value)을 하나라도 덮으면 1
     · 관계 완전성(relation_complete): 필수 근거를 전부 덮으면 1
+    · 보조 지표: 날짜 제외 관계 완전성(relation_complete_no_date, 2026-11-27):
+      날짜 역할만 가진 필수 근거(roles == ["date"])를 빼고 나머지(정답 값·약 이름·이전/현재 관계)를
+      전부 덮으면 1. 처방 1건 = 청크 1개인 R0처럼 날짜 문장이 머리말 청크로 떨어지는 방법에서
+      "처방 속성끼리의 관계는 지켰는가"를 따로 보기 위한 것이다. 모든 청킹 방법에 똑같이 계산하고,
+      공식 지표는 여전히 relation_complete다 (보조 지표는 옆에 함께 보고한다).
     · 어려운 평가셋(hard): 필수 근거 중 flags 있는 문장이 하나라도 있으면
   - 처방 전체 근거(gold_evidence_spans): 정답 처방에 연결된 문장 전부. 참고 지표
     rx_evidence_complete와 혼입 판정(정답과 같은 위치 제외)에만 쓴다.
@@ -152,7 +157,8 @@ def compute_recall_at_k(retrieved_chunks: list[dict[str, Any]], question: dict[s
 
 
 def compute_relation_completeness(retrieved_chunks: list[dict[str, Any]], question: dict[str, Any],
-                                  fmt: str | None = None, which: str = "required") -> bool:
+                                  fmt: str | None = None, which: str = "required",
+                                  exclude_date: bool = False) -> bool:
     """관계 완전성: 그 형식의 필수 근거 span(정답 값·약 이름·이전/현재 관계·날짜)이 검색 결과에 '전부' 덮이는지.
 
     입력:
@@ -160,9 +166,15 @@ def compute_relation_completeness(retrieved_chunks: list[dict[str, Any]], questi
         question: 평가 질문 dict (required_evidence_spans 포함)
         fmt: 검색한 형식. 없으면 청크에서 추론
         which: "required"(기본, 필수 근거) 또는 "rx"(처방 전체 근거, 참고용)
+        exclude_date: True면 날짜 역할만 가진 span(roles == ["date"])을 빼고 판정한다 (보조 지표).
+                      날짜와 다른 역할을 함께 가진 span은 뺄 수 없으므로 남긴다.
     출력: 모든 근거 span이 덮이면 True, 하나라도 빠지면 False
     """
     gold = _gold_spans_for(question, _infer_format(retrieved_chunks, fmt), which)
+    if exclude_date:
+        gold = [g for g in gold if g.get("roles") != ["date"]]
+        if not gold:  # 필수 근거에는 항상 정답 값 문장이 있어서 생기지 않지만, 빈 조건이 참이 되지 않게 막는다
+            raise ValueError(f"{question['qid']}: 날짜를 빼면 남는 필수 근거가 없음")
     return all(_covered_flags(retrieved_chunks, gold))
 
 
@@ -247,6 +259,7 @@ def evaluate_retrieval(questions: list[dict[str, Any]],
                 "retrieved_token_count": compute_retrieved_context_token_count(top),
                 "evidence_recall": int(compute_recall_at_k(top, q, k, fmt)),
                 "relation_complete": int(compute_relation_completeness(top, q, fmt)),
+                "relation_complete_no_date": int(compute_relation_completeness(top, q, fmt, exclude_date=True)),
                 "rx_evidence_complete": int(compute_relation_completeness(top, q, fmt, which="rx")),
                 "distractor_contamination": int(compute_distractor_contamination(top, q, rx_spans)),
             })
@@ -259,6 +272,7 @@ def _metric_means(rs: list[dict[str, Any]]) -> dict[str, float | None]:
     return {
         "evidence_recall": round(mean(r["evidence_recall"] for r in rs), 4),
         "relation_complete": round(mean(r["relation_complete"] for r in rs), 4),
+        "relation_complete_no_date": round(mean(r["relation_complete_no_date"] for r in rs), 4),
         "rx_evidence_complete": round(mean(r["rx_evidence_complete"] for r in rs), 4),
         "distractor_contamination": round(mean(r["distractor_contamination"] for r in with_d), 4) if with_d else None,
         "retrieved_token_count": round(mean(r["retrieved_token_count"] for r in rs), 1),

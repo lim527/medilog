@@ -168,7 +168,7 @@ flags는 문장 단위로 붙는다. 같은 처방이라도 문장마다 flags�
   | `stop` | 이 약을 지금도 먹는지 (중단 여부) | `중단` 또는 `복용 중` |
   | `drug_switch` | 같은 계열로 바꾼 뒤 지금 먹는 약 | `로사르탄` |
 
-  `stop`은 정답이 전부 `중단`이면 검색 없이 찍어도 맞으므로, 마지막 방문까지 계속 처방된 약(이전 방문부터 이어진 약)을 **같은 질문 문장**으로 물어 정답이 `복용 중`인 질문을 같은 수만큼 넣는다. 파일럿 90개 기준 `중단` 24 / `복용 중` 24.
+  `stop`은 정답이 전부 `중단`이면 검색 없이 찍어도 맞으므로, 마지막 방문까지 계속 처방된 약(이전 방문부터 이어진 약)을 **같은 질문 문장**으로 물어 정답이 `복용 중`인 질문을 같은 수만큼 넣는다. 파일럿 90개 기준 `중단` 24 / `복용 중` 24. 200명(600개)에서는 분할(train/val/test)마다 따로 배분해 각 분할에서 두 수가 같다 (train 112/112, val 24/24, test 23/23).
 
 - `answer`: `normalize.py`로 정규화한 값 (용량 `normalize_dose_unit`, 횟수 `normalize_frequency`). 채점도 생성 답변을 같은 함수로 정규화한 뒤 비교한다. 교체 전 약을 "지금" 기준으로 물으면 정답은 `중단`이다.
 - `gold_rx_ids`: 정답을 뒷받침하는 처방 id 목록.
@@ -185,6 +185,7 @@ flags는 문장 단위로 붙는다. 같은 처방이라도 문장마다 flags�
 
   - Recall@K: `value` 문장을 하나라도 덮으면 1 (날짜 줄만 찾은 것은 정답으로 보지 않음).
   - 관계 완전성(`relation_complete`): 그 형식의 필수 근거가 전부 덮이면 1.
+  - 날짜 제외 관계 완전성(`relation_complete_no_date`, 보조): `roles`가 `["date"]`뿐인 span을 빼고 나머지가 전부 덮이면 1.
   - `hard`: 그 문장의 flags(`multi_rx_sentence`, `shared_attribute`, `prior_reference`)가 하나라도 있으면 `true`. 날짜는 항상 `false`. 경계 라벨(5장)과는 별개다.
   - 어려운 평가셋: 형식별로, 그 형식 **필수 근거** 중 `hard: true`가 하나라도 있는 질문 (질문에 필요 없는 문장의 flags가 난이도에 끼어들지 않게).
 - `distractor_rx_ids`: 정답처럼 보이지만 아닌 처방 id (같은 약의 이전·이후 처방, 교체 전 약 등). 없으면 빈 목록. 평가 코드만 사용. 오연결 판정의 기준이다 (4장).
@@ -247,6 +248,7 @@ jsonl 한 줄 = 한 질문 × 한 실험 조건.
 | `retrieved_token_count` | 검색된 Top-K 청크 전체의 토큰 수 합 (`compute_retrieved_context_token_count` 결과) |
 | `evidence_recall` | 필수 근거 중 정답 값 문장(`roles`에 `value`)이 검색 결과에 하나라도 포함되면 1, 아니면 0 (`compute_recall_at_k`의 질문 단위 값) |
 | `relation_complete` | 관계 완전성: 필수 근거(`required_evidence_spans`)가 전부 포함되면 1, 아니면 0 (`compute_relation_completeness`) |
+| `relation_complete_no_date` | 보조 지표: 날짜 역할만 가진 필수 근거(`roles == ["date"]`)를 뺀 나머지가 전부 포함되면 1 (`compute_relation_completeness(..., exclude_date=True)`). 날짜가 머리말 청크로 떨어지는 R0 같은 방법을 위해 추가했고, 모든 청킹 방법에 똑같이 계산해 `relation_complete` 옆에 함께 보고한다 (2026-11-27) |
 | `rx_evidence_complete` | 참고용: 처방 전체 근거(`gold_evidence_spans`)가 전부 포함되면 1 |
 | `distractor_contamination` | 혼입: 검색 결과에 `distractor_rx_ids` 근거가 포함되면 1, 아니면 0 (`compute_distractor_contamination`) |
 | `generated_answer` | 생성된 답변 문자열 |
