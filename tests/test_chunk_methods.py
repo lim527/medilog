@@ -74,18 +74,63 @@ def test_build_chunks_simple_rule():
 
 
 def test_index_paths_and_metadata_use_method_name(tmp_path, monkeypatch):
-    monkeypatch.chdir(tmp_path)
+    # 실제 실험 결과에 영향을 주지 않도록 임시 경로를 사용한다.
+    index_root = tmp_path / "results" / "retrieval-200" / "indexes"
+
+    monkeypatch.setattr(
+        build_indexes,
+        "get_index_root",
+        lambda config=None: index_root,
+    )
+
     assert build_indexes.to_chunk_method(256) == "fixed_256"
     assert build_indexes.to_chunk_method("simple_rule") == "simple_rule"
 
-    out = tmp_path / "results" / "indexes" / "simple_rule" / "all"
+    # 테스트용 원본 문서의 데이터셋 해시를 계산한다.
+    dataset_hash = build_indexes.compute_dataset_hash(RECORDS)
+
+    out = index_root / "simple_rule" / "all"
     out.mkdir(parents=True)
-    build_indexes.save_index_metadata(str(out), "fake-model", 4, "simple_rule")
-    assert json.loads((out / "metadata.json").read_text(encoding="utf-8"))["chunk_method"] == "simple_rule"
-    build_indexes.save_index_metadata(str(out), "fake-model", 4, 256)
-    assert json.loads((out / "metadata.json").read_text(encoding="utf-8"))["chunk_method"] == "fixed_256"
-    # 파일이 없으면 기존 인덱스 재사용 안 함 (경로가 방법 이름 기준인지)
-    assert build_indexes.check_existing_index("learned_a0", [], "fake-model") is False
+
+    # 문자열 청킹 방법 이름을 사용하는 경우
+    build_indexes.save_index_metadata(
+        str(out),
+        "fake-model",
+        4,
+        "simple_rule",
+        dataset_hash,
+    )
+
+    metadata = json.loads(
+        (out / "metadata.json").read_text(encoding="utf-8")
+    )
+
+    assert metadata["chunk_method"] == "simple_rule"
+    assert metadata["dataset_hash"] == dataset_hash
+
+    # 기존처럼 정수 청크 크기를 사용하는 경우
+    build_indexes.save_index_metadata(
+        str(out),
+        "fake-model",
+        4,
+        256,
+        dataset_hash,
+    )
+
+    metadata = json.loads(
+        (out / "metadata.json").read_text(encoding="utf-8")
+    )
+
+    assert metadata["chunk_method"] == "fixed_256"
+    assert metadata["dataset_hash"] == dataset_hash
+
+    # 파일이 없으면 기존 인덱스를 재사용하지 않는다.
+    assert build_indexes.check_existing_index(
+        "learned_a0",
+        [],
+        "fake-model",
+        dataset_hash,
+    ) is False
 
 
 def test_build_indexes_main_rejects_unknown_method():

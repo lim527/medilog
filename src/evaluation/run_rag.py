@@ -191,15 +191,18 @@ def run_rag_experiment(
     if k not in config["retrieval"]["top_k_candidates"]:
         raise ValueError("설정에 없는 Top-K 값입니다.")
 
-    # 출력 경로를 지정하지 않으면 공통 설정을 기준으로 생성한다.
+    # 출력 경로를 지정하지 않으면 확장 실험 전용 경로를 사용한다.
     project_root = Path(__file__).resolve().parents[2]
 
     if output_path is None:
-        results_dir = project_root / config["paths"]["results_dir"]
+        results_dir = (
+            project_root / config["paths"]["experiment_results_dir"]
+        )
 
         output_path = (
             results_dir
             / "rag"
+            / "all"
             / f"{chunk_method}_{doc_format}_k{k}.jsonl"
         )
 

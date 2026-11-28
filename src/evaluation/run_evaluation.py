@@ -10,7 +10,7 @@
 - 문서 형식: table, narrative
 - Top-K: configs/default.yaml의 retrieval.top_k_candidates
 
-결과 저장 (results/retrieval/retrieval_results.jsonl 한 파일):
+결과 저장 (results/retrieval-200/retrieval/all/retrieval_results.jsonl 한 파일):
 - 이번에 실행한 청킹 방법의 행만 새 결과로 바꾸고, 다른 방법의 행은 그대로 둔다.
 - 저장 전에 (qid, chunk_method, doc_format, k) 4개 키가 겹치는지 검사하고, 겹치면 저장하지 않고 에러를 낸다
   (역할 2 평가 코드 evaluate_answers.join_with_retrieval()과 같은 키 규칙).
@@ -37,6 +37,12 @@ from src.evaluation.evaluate_retrieval import (
     evaluate_retrieval,
     load_rx_spans,
     read_jsonl,
+)
+
+from src.retrieval.build_indexes import (
+    get_index_root,
+    load_records,
+    compute_dataset_hash,
 )
 
 
@@ -76,8 +82,9 @@ RECORD_SPANS_PATH = PROJECT_ROOT / CONFIG["paths"]["record_spans"]
 
 RETRIEVAL_RESULTS_PATH = (
     PROJECT_ROOT
-    / CONFIG["paths"]["results_dir"]
+    / CONFIG["paths"]["experiment_results_dir"]
     / "retrieval"
+    / "all"
     / "retrieval_results.jsonl"
 )
 
@@ -100,34 +107,65 @@ def load_evaluation_data():
     return questions, rx_spans
 
 
-def load_search_index(chunk_method=CHUNK_METHOD):
-    """지정한 청킹 방법의 FAISS 인덱스와 청크 데이터를 불러온다."""
+def load_search_index(
+    chunk_method: str = CHUNK_METHOD,
+):
+    """현재 데이터셋과 일치하는 확장 실험 인덱스를 불러온다."""
 
-    # 청킹 방법에 해당하는 인덱스 폴더
-    index_dir = (
-        PROJECT_ROOT
-        / CONFIG["paths"]["results_dir"]
-        / "indexes"
-        / chunk_method
-        / "all"
-    )
+    index_dir = get_index_root(CONFIG) / chunk_method / "all"
 
-    # FAISS 인덱스 파일 경로
     index_path = index_dir / "index.faiss"
-
-    # 인덱스에 대응하는 청크 목록 경로
     chunks_path = index_dir / "chunks.json"
+    metadata_path = index_dir / "metadata.json"
 
-    # FAISS 인덱스 불러오기
+    # 인덱스에 필요한 파일이 모두 존재하는지 확인한다.
+    for path in (index_path, chunks_path, metadata_path):
+        if not path.is_file():
+            raise FileNotFoundError(
+                f"인덱스 파일이 없습니다: {path}\n"
+                "확장 실험 인덱스를 먼저 생성해 주세요."
+            )
+
+    # 인덱스 생성 당시의 메타데이터를 불러온다.
+    with metadata_path.open("r", encoding="utf-8") as f:
+        metadata = json.load(f)
+
+    # 현재 원본 문서의 데이터셋 해시를 계산한다.
+    records_path = PROJECT_ROOT / CONFIG["paths"]["records"]
+    records = load_records(records_path)
+    dataset_hash = compute_dataset_hash(records)
+
+    # 현재 데이터셋과 인덱스 생성 당시 데이터셋을 비교한다.
+    if metadata.get("dataset_hash") != dataset_hash:
+        raise ValueError(
+            "현재 데이터셋과 인덱스의 데이터셋이 일치하지 않습니다. "
+            "인덱스를 다시 생성해 주세요."
+        )
+
+    # 임베딩 모델 및 청킹 방법을 확인한다.
+    if metadata.get("embedding_model") != EMBEDDING_MODEL:
+        raise ValueError("인덱스의 임베딩 모델이 현재 설정과 다릅니다.")
+
+    if metadata.get("chunk_method") != chunk_method:
+        raise ValueError("인덱스의 청킹 방법이 현재 설정과 다릅니다.")
+
+    # FAISS 인덱스와 청크를 불러온다.
     index = faiss.read_index(str(index_path))
 
-    # 청크 데이터 불러오기
-    with open(chunks_path, "r", encoding="utf-8") as f:
+    with chunks_path.open("r", encoding="utf-8") as f:
         chunks = json.load(f)
 
-    # 인덱스 벡터 수와 청크 수가 일치하는지 확인
+    # 벡터 개수와 청크 개수를 확인한다.
     if index.ntotal != len(chunks):
-        raise ValueError("FAISS 인덱스와 청크 개수가 일치하지 않습니다.")
+        raise ValueError(
+            "인덱스의 벡터 수와 청크 수가 일치하지 않습니다."
+        )
+
+    # 임베딩 벡터 차원을 확인한다.
+    if index.d != metadata.get("embedding_dim"):
+        raise ValueError(
+            "인덱스의 벡터 차원과 메타데이터가 일치하지 않습니다."
+        )
 
     return index, chunks
 

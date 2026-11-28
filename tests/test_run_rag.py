@@ -223,7 +223,10 @@ def test_run_rag_questions(tmp_path):
     assert len(saved_rows) == 2
 
 
-def test_run_rag_experiment(tmp_path, monkeypatch):
+@pytest.mark.parametrize("use_default_path", [True, False])
+def test_run_rag_experiment(
+    tmp_path, monkeypatch, use_default_path
+    ):
     """설정, 질문 로딩, 검색, 답변 저장의 연결을 검증한다."""
     import sys
     import types
@@ -258,7 +261,11 @@ def test_run_rag_experiment(tmp_path, monkeypatch):
             "top_k_candidates": [3],
             "embedding_model": "fake-model",
         },
-        "paths": {"questions": "questions.jsonl"},
+        "paths": {
+            "questions": "questions.jsonl",
+            "results_dir": "results",
+            "experiment_results_dir": "results/retrieval-200",
+        },
     }
 
     monkeypatch.setattr(evaluation, "load_config", lambda: config)
@@ -314,15 +321,42 @@ def test_run_rag_experiment(tmp_path, monkeypatch):
         assert "현재 복용량은 80mg입니다." in prompt
         return "80mg"
 
-    output_path = tmp_path / "results" / "rag_answers.jsonl"
+    # 기존 파일럿 결과가 보존되는지 확인하기 위한 임시 파일
+    pilot_path = (
+        tmp_path
+        / "results"
+        / "rag"
+        / "fixed_256_table_k3.jsonl"
+    )
+
+    pilot_path.parent.mkdir(parents=True, exist_ok=True)
+    pilot_path.write_text("기존 파일럿 결과\n", encoding="utf-8")
+    original_pilot = pilot_path.read_bytes()
+
+    if use_default_path:
+        # 확장 실험의 기본 저장 경로
+        output_path = (
+            tmp_path
+            / "results"
+            / "retrieval-200"
+            / "rag"
+            / "all"
+            / "fixed_256_table_k3.jsonl"
+        )
+    else:
+        # 직접 지정한 저장 경로
+        output_path = tmp_path / "results" / "rag_answers.jsonl"
 
     rows = rag.run_rag_experiment(
         llm_fn=fake_llm,
         chunk_method="fixed_256",
         doc_format="table",
         k=3,
-        output_path=output_path,
+        output_path=None if use_default_path else output_path,
     )
+
+    # 기존 파일럿 결과가 변경되지 않았는지 확인한다.
+    assert pilot_path.read_bytes() == original_pilot
 
     assert len(rows) == 1
     assert rows[0]["qid"] == "Q001"

@@ -89,86 +89,204 @@ def test_create_search_fn_with_narrative(monkeypatch):
     assert results == [{"chunk_id": "C002"}]
 
 
-def test_load_search_index(monkeypatch, tmp_path):
-    """FAISS 인덱스와 청크 데이터를 정상적으로 불러오는지 확인한다."""
+def _prepare_test_index(
+    monkeypatch,
+    tmp_path,
+    chunk_method,
+    chunks,
+    vector_count,
+):
+    """인덱스 로딩 테스트에 필요한 임시 파일을 준비한다."""
 
     import json
 
-    # 테스트용 프로젝트 경로 설정
-    monkeypatch.setattr(run_evaluation, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(
+        run_evaluation, "PROJECT_ROOT", tmp_path
+    )
 
-    # 테스트용 청킹 방법
-    chunk_method = "fixed_128"
+    # 실제 실험 결과와 분리된 임시 인덱스 경로
+    index_root = (
+        tmp_path / "results" / "retrieval-200" / "indexes"
+    )
 
-    # 실제 함수에서 사용하는 폴더 구조 생성
-    index_dir = tmp_path / "results" / "indexes" / chunk_method / "all"
+    monkeypatch.setattr(
+        run_evaluation,
+        "get_index_root",
+        lambda config=None: index_root,
+    )
+
+    index_dir = index_root / chunk_method / "all"
     index_dir.mkdir(parents=True)
 
-    # 테스트용 청크 데이터 생성
+    # 테스트용 원본 문서
+    records = [
+        {
+            "document_id": "P001-table",
+            "patient_id": "P001",
+            "format": "table",
+            "text": "첫 번째 청크 두 번째 청크",
+        }
+    ]
+
+    # 테스트용 원본 문서 파일 생성
+    records_path = (
+        tmp_path / run_evaluation.CONFIG["paths"]["records"]
+    )
+    records_path.parent.mkdir(parents=True, exist_ok=True)
+
+    with records_path.open("w", encoding="utf-8") as f:
+        for record in records:
+            f.write(
+                json.dumps(record, ensure_ascii=False) + "\n"
+            )
+
+    # 원본 문서의 데이터셋 해시 계산
+    dataset_hash = run_evaluation.compute_dataset_hash(records)
+
+    # 청크 파일 생성
+    with (index_dir / "chunks.json").open(
+        "w", encoding="utf-8"
+    ) as f:
+        json.dump(chunks, f, ensure_ascii=False)
+
+    # 메타데이터 파일 생성
+    metadata = {
+        "embedding_model": run_evaluation.EMBEDDING_MODEL,
+        "embedding_dim": 4,
+        "chunk_method": chunk_method,
+        "dataset_hash": dataset_hash,
+    }
+
+    with (index_dir / "metadata.json").open(
+        "w", encoding="utf-8"
+    ) as f:
+        json.dump(metadata, f, ensure_ascii=False)
+
+    # 파일 존재 여부 검사를 위한 임시 FAISS 파일
+    (index_dir / "index.faiss").touch()
+
+    # 실제 FAISS 파일 대신 가짜 인덱스를 반환한다.
+    mock_index = Mock()
+    mock_index.ntotal = vector_count
+    mock_index.d = 4
+
+    mock_read_index = Mock(return_value=mock_index)
+
+    monkeypatch.setattr(
+        run_evaluation.faiss,
+        "read_index",
+        mock_read_index,
+    )
+
+    return index_dir, records_path, mock_index, mock_read_index
+
+
+def test_load_search_index(monkeypatch, tmp_path):
+    """FAISS 인덱스와 청크 데이터를 정상적으로 불러오는지 확인한다."""
+
+    chunk_method = "fixed_128"
+
     chunks = [
         {"chunk_id": "C001", "text": "첫 번째 청크"},
         {"chunk_id": "C002", "text": "두 번째 청크"},
     ]
 
-    # 임시 chunks.json 파일 생성
-    chunks_path = index_dir / "chunks.json"
-    with open(chunks_path, "w", encoding="utf-8") as f:
-        json.dump(chunks, f, ensure_ascii=False)
+    index_dir, _, mock_index, mock_read_index = (
+        _prepare_test_index(
+            monkeypatch,
+            tmp_path,
+            chunk_method,
+            chunks,
+            vector_count=2,
+        )
+    )
 
-    # 실제 FAISS 파일을 읽는 대신 가짜 인덱스 반환
-    mock_index = Mock()
-    mock_index.ntotal = 2
-
-    mock_read_index = Mock(return_value=mock_index)
-    monkeypatch.setattr(run_evaluation.faiss, "read_index", mock_read_index)
-
-    # 인덱스와 청크 로딩
-    index, loaded_chunks = run_evaluation.load_search_index(chunk_method)
+    index, loaded_chunks = run_evaluation.load_search_index(
+        chunk_method
+    )
 
     # 올바른 경로에서 인덱스를 읽었는지 확인
-    mock_read_index.assert_called_once_with(str(index_dir / "index.faiss"))
+    mock_read_index.assert_called_once_with(
+        str(index_dir / "index.faiss")
+    )
 
     # 반환된 데이터 확인
     assert index is mock_index
     assert loaded_chunks == chunks
 
 
-def test_load_search_index_rejects_count_mismatch(monkeypatch, tmp_path):
-    """FAISS 벡터 수와 청크 수가 다르면 ValueError가 발생하는지 확인한다."""
+def test_load_search_index_rejects_count_mismatch(
+    monkeypatch, tmp_path
+):
+    """FAISS 벡터 수와 청크 수가 다르면 오류가 발생하는지 확인한다."""
 
-    import json
-
-    # 테스트용 프로젝트 경로 설정
-    monkeypatch.setattr(run_evaluation, "PROJECT_ROOT", tmp_path)
-
-    # 테스트용 인덱스 폴더 생성
-    index_dir = tmp_path / "results" / "indexes" / "fixed_256" / "all"
-    index_dir.mkdir(parents=True)
-
-    # 청크는 1개만 생성
     chunks = [
         {"chunk_id": "C001", "text": "첫 번째 청크"},
     ]
 
-    with open(index_dir / "chunks.json", "w", encoding="utf-8") as f:
-        json.dump(chunks, f, ensure_ascii=False)
-
-    # FAISS 인덱스에는 벡터가 2개 있다고 가정
-    mock_index = Mock()
-    mock_index.ntotal = 2
-
-    monkeypatch.setattr(
-        run_evaluation.faiss,
-        "read_index",
-        Mock(return_value=mock_index),
+    _prepare_test_index(
+        monkeypatch,
+        tmp_path,
+        "fixed_256",
+        chunks,
+        vector_count=2,
     )
 
-    # 벡터 2개 != 청크 1개이므로 ValueError 발생
+    # 벡터 2개 != 청크 1개
     with pytest.raises(
         ValueError,
-        match="FAISS 인덱스와 청크 개수가 일치하지 않습니다.",
+        match="인덱스의 벡터 수와 청크 수가 일치하지 않습니다.",
     ):
         run_evaluation.load_search_index("fixed_256")
+
+
+def test_load_search_index_rejects_dataset_mismatch(
+    monkeypatch, tmp_path
+):
+    """원본 문서가 변경되면 기존 인덱스 로딩을 차단하는지 확인한다."""
+
+    import json
+
+    chunks = [
+        {"chunk_id": "C001", "text": "첫 번째 청크"},
+    ]
+
+    _, records_path, _, mock_read_index = (
+        _prepare_test_index(
+            monkeypatch,
+            tmp_path,
+            "fixed_256",
+            chunks,
+            vector_count=1,
+        )
+    )
+
+    # 인덱스 생성 이후 원본 문서가 변경된 상황을 재현한다.
+    records = [
+        json.loads(line)
+        for line in records_path.read_text(
+            encoding="utf-8"
+        ).splitlines()
+        if line.strip()
+    ]
+
+    records[0]["text"] = "변경된 원본 의료 문서"
+
+    with records_path.open("w", encoding="utf-8") as f:
+        for record in records:
+            f.write(
+                json.dumps(record, ensure_ascii=False) + "\n"
+            )
+
+    # 데이터셋이 일치하지 않으므로 인덱스 로딩을 차단한다.
+    with pytest.raises(
+        ValueError,
+        match="현재 데이터셋과 인덱스의 데이터셋이 일치하지 않습니다.",
+    ):
+        run_evaluation.load_search_index("fixed_256")
+
+    # 데이터셋 검증에 실패하면 FAISS 파일도 읽지 않아야 한다.
+    mock_read_index.assert_not_called()
 
 
 def test_load_evaluation_data(monkeypatch):
