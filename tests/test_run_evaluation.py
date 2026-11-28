@@ -386,7 +386,14 @@ def test_save_retrieval_results(tmp_path):
     assert saved_rows == rows
 
 
-def test_main_runs_evaluation(monkeypatch, capsys):
+@pytest.mark.parametrize(
+    "split, contamination",
+    [
+        ("all", 0.2),
+        ("val", None),
+    ],
+)
+def test_main_runs_evaluation(monkeypatch, capsys, split, contamination):
     """main 함수가 모든 청킹 크기와 문서 형식을 평가하는지 확인한다."""
 
     # 테스트용 데이터
@@ -427,7 +434,7 @@ def test_main_runs_evaluation(monkeypatch, capsys):
             "all": {
                 "evidence_recall": 0.8,
                 "relation_complete": 0.7,
-                "distractor_contamination": 0.2,
+                "distractor_contamination": contamination,
                 "retrieved_token_count": 100.0,
             }
         }
@@ -459,10 +466,10 @@ def test_main_runs_evaluation(monkeypatch, capsys):
     )
 
     # 전체 평가 실행
-    run_evaluation.main()
+    run_evaluation.main(split=split)
 
     # 평가 데이터와 모델은 각각 한 번만 불러오는지 확인
-    mock_load_data.assert_called_once_with()
+    mock_load_data.assert_called_once_with(split)
     mock_model.assert_called_once_with(run_evaluation.EMBEDDING_MODEL)
 
     # 청킹 크기별로 인덱스를 한 번씩 불러오는지 확인
@@ -508,10 +515,21 @@ def test_main_runs_evaluation(monkeypatch, capsys):
     assert "문서 형식: narrative" in output
     assert "평가 질문 수: 1" in output
     assert "Recall@1: 0.8000" in output
-    assert "Distractor Contamination: 0.2000" in output
+    if contamination is None:
+        assert "Distractor Contamination: 미산출" in output
+    else:
+        assert (
+            f"Distractor Contamination: {contamination:.4f}"
+            in output
+        )
+    assert f"평가 split: {split}" in output
+    assert "평가 환자 수: 1" in output
 
     # 전체 평가 결과가 한 번만 저장되는지 확인
-    mock_save.assert_called_once_with(evaluation_rows * 10)
+    mock_save.assert_called_once_with(
+        evaluation_rows * 10,
+        run_evaluation.get_retrieval_results_path(split),
+    )
 
     # 저장 결과 안내 메시지 확인
     assert "저장된 평가 결과 수: 10" in output
@@ -583,3 +601,165 @@ def test_create_search_fn_returns_empty_list(monkeypatch):
 
     # 검색 결과가 없으면 [] 반환
     assert results == []
+
+
+@pytest.mark.parametrize(
+    "split, expected_patient_ids",
+    [
+        ("train", {"P001"}),
+        ("val", {"P002"}),
+        ("test", {"P003"}),
+        ("all", {"P001", "P002", "P003"}),
+    ],
+)
+def test_filter_questions_by_split(
+    monkeypatch, split, expected_patient_ids
+):
+    """선택한 split에 해당하는 환자의 질문만 반환하는지 확인한다."""
+
+    questions = [
+        {"qid": "P001-Q1", "patient_id": "P001"},
+        {"qid": "P001-Q2", "patient_id": "P001"},
+        {"qid": "P002-Q1", "patient_id": "P002"},
+        {"qid": "P003-Q1", "patient_id": "P003"},
+    ]
+
+    splits = {
+        "train": ["P001"],
+        "val": ["P002"],
+        "test": ["P003"],
+    }
+
+    records = [
+        {"patient_id": "P001"},
+        {"patient_id": "P002"},
+        {"patient_id": "P003"},
+    ]
+
+    monkeypatch.setattr(
+        run_evaluation,
+        "load_splits",
+        Mock(return_value=splits),
+    )
+
+    monkeypatch.setattr(
+        run_evaluation,
+        "load_records",
+        Mock(return_value=records),
+    )
+
+    selected = run_evaluation.filter_questions_by_split(
+        questions, split
+    )
+
+    expected = [
+        q for q in questions
+        if q["patient_id"] in expected_patient_ids
+    ]
+
+    assert selected == expected
+
+
+@pytest.mark.parametrize(
+    "splits",
+    [
+        {
+            "train": ["P001", "P002"],
+            "val": ["P002"],
+            "test": ["P003"],
+        },
+        {
+            "train": ["P001"],
+            "val": ["P002"],
+            "test": [],
+        },
+    ],
+)
+def test_filter_questions_rejects_invalid_splits(
+    monkeypatch, splits
+):
+    """환자 중복 또는 누락이 있는 분할을 차단하는지 확인한다."""
+
+    questions = [
+        {"qid": "P001-Q1", "patient_id": "P001"},
+        {"qid": "P002-Q1", "patient_id": "P002"},
+        {"qid": "P003-Q1", "patient_id": "P003"},
+    ]
+
+    records = [
+        {"patient_id": "P001"},
+        {"patient_id": "P002"},
+        {"patient_id": "P003"},
+    ]
+
+    monkeypatch.setattr(
+        run_evaluation,
+        "load_splits",
+        Mock(return_value=splits),
+    )
+
+    monkeypatch.setattr(
+        run_evaluation,
+        "load_records",
+        Mock(return_value=records),
+    )
+
+    with pytest.raises(AssertionError):
+        run_evaluation.filter_questions_by_split(
+            questions, "val"
+        )
+
+
+@pytest.mark.parametrize(
+    "split", ["all", "train", "val", "test"]
+)
+def test_get_retrieval_results_path(
+    monkeypatch, tmp_path, split
+):
+    """split별 검색 평가 결과 경로가 분리되는지 확인한다."""
+
+    monkeypatch.setattr(
+        run_evaluation, "PROJECT_ROOT", tmp_path
+    )
+
+    expected_path = (
+        tmp_path
+        / run_evaluation.CONFIG["paths"]["experiment_results_dir"]
+        / "retrieval"
+        / split
+        / "retrieval_results.jsonl"
+    )
+
+    assert (
+        run_evaluation.get_retrieval_results_path(split)
+        == expected_path
+    )
+
+
+def test_parse_args_default():
+    """기존 실행 방식의 기본값이 유지되는지 확인한다."""
+
+    args = run_evaluation.parse_args([])
+
+    assert args.methods is None
+    assert args.split == "all"
+
+
+def test_parse_args_with_split():
+    """청킹 방법과 split 옵션이 올바르게 전달되는지 확인한다."""
+
+    args = run_evaluation.parse_args(
+        ["--methods", "fixed_256", "--split", "val"]
+    )
+
+    assert args.methods == ["fixed_256"]
+    assert args.split == "val"
+
+
+def test_parse_args_rejects_invalid_split():
+    """지원하지 않는 split 옵션을 차단하는지 확인한다."""
+
+    with pytest.raises(SystemExit):
+        run_evaluation.parse_args(
+            ["--split", "invalid"]
+        )
