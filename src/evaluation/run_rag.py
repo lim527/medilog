@@ -109,6 +109,15 @@ def run_rag_questions(
     rows = []
     completed_qids = set()
 
+    # 현재 실험에서 사용할 질문 ID를 확인한다.
+    question_qids = {
+        question["qid"] for question in questions
+    }
+
+    # 입력 질문에 중복 qid가 있는지 확인한다.
+    if len(question_qids) != len(questions):
+        raise ValueError("입력 질문에 중복 qid가 있습니다.")
+
     # 이어서 실행할 때 기존 결과를 불러온다.
     if resume and output_path.exists():
         with output_path.open("r", encoding="utf-8") as f:
@@ -125,6 +134,12 @@ def run_rag_questions(
                     or row["k"] != k
                 ):
                     raise ValueError("기존 결과 파일의 실험 조건이 다릅니다.")
+
+                # 기존 결과가 현재 실험의 질문에 해당하는지 확인한다.
+                if row["qid"] not in question_qids:
+                    raise ValueError(
+                        "기존 결과 파일에 현재 실험에 포함되지 않은 qid가 있습니다."
+                    )
 
                 if row["qid"] in completed_qids:
                     raise ValueError("기존 결과 파일에 중복 qid가 있습니다.")
@@ -165,13 +180,16 @@ def run_rag_experiment(
     k: int,
     output_path: str | Path | None = None,
     resume: bool = False,
+    split: str = "all",
 ) -> list[dict[str, Any]]:
     """실제 FAISS 검색과 평가용 RAG 답변 생성을 연결한다."""
 
     from src.evaluation.run_evaluation import (
+        AVAILABLE_SPLITS,
         load_config,
         load_search_index,
         create_search_fn,
+        filter_questions_by_split,
     )
 
     # 프로젝트 공통 설정을 불러온다.
@@ -188,8 +206,18 @@ def run_rag_experiment(
     if doc_format not in ("table", "narrative"):
         raise ValueError("doc_format은 table 또는 narrative여야 합니다.")
 
-    if k not in config["retrieval"]["top_k_candidates"]:
+    top_k_candidates = config["retrieval"]["top_k_candidates"]
+
+    if k not in top_k_candidates:
         raise ValueError("설정에 없는 Top-K 값입니다.")
+
+    if split not in AVAILABLE_SPLITS:
+        raise ValueError(
+            "split은 all, train, val, test 중 하나여야 합니다."
+        )
+
+    # 검색 평가와 동일한 최대 Top-K를 사용한다.
+    max_k = max(top_k_candidates)
 
     # 출력 경로를 지정하지 않으면 확장 실험 전용 경로를 사용한다.
     project_root = Path(__file__).resolve().parents[2]
@@ -202,7 +230,7 @@ def run_rag_experiment(
         output_path = (
             results_dir
             / "rag"
-            / "all"
+            / split
             / f"{chunk_method}_{doc_format}_k{k}.jsonl"
         )
 
@@ -224,6 +252,12 @@ def run_rag_experiment(
                     "question": question["question"],
                 })
 
+    # 지정한 환자 Split에 해당하는 질문만 선택한다.
+    questions = filter_questions_by_split(
+        questions,
+        split=split,
+    )
+
     # 실제 FAISS 인덱스와 청크를 불러온다.
     index, chunks = load_search_index(chunk_method)
 
@@ -235,14 +269,22 @@ def run_rag_experiment(
     )
 
     # 기존 검색 평가 코드의 검색 함수를 재사용한다.
-    search_fn = create_search_fn(
+    base_search_fn = create_search_fn(
         model=model,
         index=index,
         chunks=chunks,
         doc_format=doc_format,
     )
 
-    # 모든 질문에 대해 검색 및 평가용 답변을 생성한다.
+    def search_fn(
+        question: dict[str, Any],
+        top_k: int,
+    ) -> list[dict[str, Any]]:
+        # 검색 평가와 동일하게 최대 K로 검색한 후 잘라서 사용한다.
+        retrieved_chunks = base_search_fn(question, max_k)
+        return retrieved_chunks[:top_k]
+
+    # 선택한 Split의 질문에 대해 검색 및 답변을 생성한다.
     return run_rag_questions(
         questions=questions,
         search_fn=search_fn,
