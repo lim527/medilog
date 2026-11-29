@@ -47,6 +47,19 @@
 | 규칙 기반 (B안) | `rule_chunker.py` | R1 약+속성 / R2 날짜 연결 / R3 과거-현재 연결 |
 | 학습 기반 (A안) | `learned_chunker.py` | KLUE-RoBERTa 경계 분류 |
 
+### 추가 비교 기준 (역할3, 2026-11-29)
+
+- Full-document: 청킹 및 유사도 기반 검색 없이 해당 환자의 해당 형식 문서 전체를 LLM에 전달한다. 전체 근거를 제공하는 비교 기준이며, 답변 정확도의 이론적 상한을 의미하지는 않는다.
+- Top-K 비교: 동일한 검색 청크 개수(K=1/3/5)를 기준으로 비교한다.
+- Token-budget 비교: 청킹 방법마다 청크 길이가 달라 동일한 K에서도 검색 정보량이 다르므로, 동일한 토큰 예산 상한에서 추가 비교한다.
+  - 예산 후보: 256/512/768/1024/1536 토큰
+  - 검색 순위대로 청크를 추가하고, 다음 청크를 추가하면 예산을 초과하는 경우 종료한다(prefix 방식).
+  - 청크를 자르거나 건너뛰지 않는다.
+  - 첫 번째 청크가 예산을 초과하면 빈 검색 결과로 처리하고 평가에서 제외하지 않는다.
+  - 토큰 예산은 상한이며, 실제 검색 토큰 수가 방법마다 정확히 같다는 의미는 아니다.
+- 토큰 수는 모든 청킹 방법에서 KURE-v1 토크나이저 기준으로 계산한다(특수 토큰 제외).
+- Full-document 및 Token-budget 비교는 역할3의 추가 Validation 실험이며, 최종 Test 비교 조건은 팀 논의 후 확정한다.
+
 ## 4. 지표
 
 질문(`qid`) 단위로 계산하고 청킹 방법별로 모은다 (`docs/schemas.md` 4장).
@@ -57,9 +70,19 @@
 | 관계 완전성 (relation_complete) | 질문별 필수 근거(정답 값·약 이름·이전/현재 관계·날짜)가 **전부** 검색 결과에 들어 있는가 |
 | 날짜 제외 관계 완전성 (relation_complete_no_date, 보조) | 날짜 문장만 빼고 나머지 필수 근거가 전부 들어 있는가. 모든 방법에 계산하고 관계 완전성 옆에 함께 보고 (2026-11-27) |
 | 혼입 (distractor_contamination) | 정답처럼 보이는 오답 처방(`distractor_rx_ids`)이 섞였는가 |
-| 검색 토큰 수 (retrieved_token_count) | Top-K 청크의 토큰 수 합 (비용) |
+| 검색 토큰 수 (retrieved_token_count) | 검색된 전체 청크의 토큰 수 합. Top-K·Token-budget·Full-document 비교에 공통 적용 (KURE-v1 토크나이저 기준) |
 | 답변 정확도 (answer_correct) | 생성 답변이 정답과 일치하는가 (엄격·관대 정확도 함께 보고) |
 | 오연결 (mislink_error) | 오답이면서 같은 약의 다른 시점 처방(`distractor_rx_ids`) 값을 답했는가. distractor가 있는 질문만 분모 |
+
+### 추가 비교 실험의 지표 해석 (2026-11-29)
+
+- Evidence Recall은 정답 값의 검색 여부를 평가하고, 관계 완전성은 질문에 필요한 전체 근거의 확보 여부를 평가한다. 두 지표를 구분해서 해석한다.
+- 날짜 제외 관계 완전성은 날짜 분리의 영향을 분석하는 보조 지표이며, 공식 관계 완전성을 대체하지 않는다.
+- 혼입률은 distractor가 존재하는 질문만 분모로 계산한다. 오답 처방이 검색되었다고 해서 실제 답변에서 오연결이 발생했다고 판단하지 않는다.
+- 검색 토큰 수는 검색 문맥의 크기를 나타내는 비용 지표다. Gemini API의 실제 입력·출력 토큰 수와 구분한다.
+- Full-document 대비 검색 토큰 절감률을 추가 분석한다.
+- 실제 LLM 비교에서는 기존 답변 평가 지표를 그대로 사용하고, 답변 보류율과 API 토큰 사용량·응답 시간도 함께 기록한다.
+- API 토큰 사용량이 제공되지 않은 경우 미산출로 처리하며, 0으로 간주하지 않는다.
 
 ## 5. 역할
 
@@ -72,7 +95,7 @@
 
 담당자 이름은 `README.md`의 역할 분담 표에 적는다.
 
-## 6. 현재 진행 상황 (2026-11-24 기준)
+## 6. 현재 진행 상황 (2026-11-27 기준)
 
 - 데이터 규모 (`feat/data-200` 브랜치, main 머지 전)
 
@@ -102,6 +125,154 @@
   - 평가 질문 다시 생성 (환자당 3개 → 600개) — `feat/questions-200`에서 완료 (분할별 배분, 2026-11-27)
   - 인덱스 다시 생성 (전체 토큰 약 13배)
   - 데이터 개수를 숫자로 박아 둔 테스트 갱신 (`tests/test_full_index.py`, `feat/boundary-labels`의 `tests/test_make_boundary_labels.py`)
+
+### 역할3 진행 상황 (2026-11-29)
+
+#### 200명 확장 데이터셋 기반 검색 파이프라인
+
+- 작업 브랜치: `feat/retrieval-200` (PR #13)
+- 데이터: 환자 200명, 문서 400개, 평가 질문 600개
+- 환자 단위 분할
+
+  | Split | 환자 | 문서 | 질문 |
+  | --- | ---: | ---: | ---: |
+  | Train | 140 | 280 | 420 |
+  | Validation | 30 | 60 | 90 |
+  | Test | 30 | 60 | 90 |
+  | 합계 | 200 | 400 | 600 |
+
+- 환자 및 질문의 split 간 중복 없음.
+- Fixed-size 5종(64/128/256/512/1024)과 Simple Rule(R0)의 KURE-v1 임베딩 및 FAISS 인덱스 구축 완료.
+- 전체 환자 인덱스를 사용하되 검색은 질문에 해당하는 환자와 문서 형식으로 제한한다.
+- 검색 및 RAG 평가에 split 선택 기능을 추가했다.
+- Validation 검색 실험 완료: 6개 청킹 방법 × 2개 문서 형식 × 3개 Top-K × 90개 질문 = 3,240행.
+- 결과 경로: `results/retrieval-200/retrieval/val/retrieval_results.jsonl`
+- 최종 Test 비교 실험은 아직 수행하지 않았다.
+
+#### 추가 비교 실험
+
+- 작업 브랜치: `feat/retrieval-experiments`
+- 기존 검색 결과 상세 분석 및 Fixed baseline 후보 선정 완료.
+- Full-document 비교 실험 완료: 2개 문서 형식 × 90개 질문 = 180행.
+- Token-budget 비교 실험 완료: 6개 청킹 방법 × 2개 문서 형식 × 5개 토큰 예산 × 90개 질문 = 5,400행.
+- 기존 FAISS 인덱스와 검색 순위를 재사용하며, 추가 비교 실험을 위해 문서 임베딩을 다시 생성하지 않는다.
+
+주요 구현 파일:
+
+| 파일 | 기능 |
+| --- | --- |
+| `src/evaluation/run_full_document.py` | 전체 문서 기반 비교 실험 |
+| `src/retrieval/token_budget.py` | 토큰 예산 내 청크 선택 |
+| `src/evaluation/run_token_budget.py` | 동일 토큰 예산 검색 평가 |
+| `src/retrieval/gemini_client.py` | Gemini API 호출, 재시도, 토큰 사용량 기록 |
+| `src/evaluation/run_rag_comparison.py` | 실제 LLM 답변 생성, 중단 후 재개, 검색·답변 통합 평가 |
+
+#### Validation 주요 검색 결과
+
+서술형(Narrative) 기준:
+
+| 방법 | Evidence Recall | 관계 완전성 | 평균 검색 토큰 |
+| --- | ---: | ---: | ---: |
+| Full-document | 100% | 100% | 758.6 |
+| Fixed 256, K=3 | 98.89% | 95.56% | 593.4 |
+| Fixed 256, K=5 | 100% | 100% | 734.3 |
+| R0, K=3 | 91.11% | 0% | 74.2 |
+| Fixed 256, Budget=512 | 95.56% | 92.22% | 432.6 |
+| R0, Budget=512 | 100% | 38.89% | 454.4 |
+| Fixed 256, Budget=768 | 98.89% | 95.56% | 593.4 |
+| R0, Budget=768 | 100% | 63.33% | 610.1 |
+
+- Fixed baseline 후보는 서술형 Validation의 Fixed-size Top-K 15개 조건(청크 크기 5종 × K 3종) 중 Recall과 관계 완전성이 모두 95% 이상이면서 평균 검색 토큰 수가 가장 적은 조건으로 선정했다.
+- 효율성 중심 비교 조건: Fixed 256, K=3.
+  - Full-document 대비 평균 검색 토큰 21.77% 절감.
+  - 표형에서는 Recall과 관계 완전성이 모두 100%.
+- 검색 성능 중심 비교 조건: Fixed 256, K=5.
+  - 서술형에서 Recall과 관계 완전성이 모두 100%.
+  - Full-document 대비 평균 검색 토큰 절감률은 3.20%.
+- 위 선정 기준은 역할3의 탐색적 Validation 분석 기준이며, 팀 전체의 최종 Test 설정으로 확정된 것은 아니다.
+- R0는 날짜 문장이 별도 청크에 존재하므로 공식 관계 완전성이 낮게 나타난다. K=3의 서술형 날짜 제외 관계 완전성은 91.11%.
+- 동일 토큰 예산 비교에서도 정답 값의 검색 여부와 전체 관계의 확보 여부가 다르게 나타났다.
+- Fixed 256, K=3의 서술형 관계 불완전 질문은 4개였다.
+  - P048-Q2: 필요한 처방 청크의 검색 순위 문제.
+  - P186-Q1, P192-Q1: 날짜와 처방 정보 분리.
+  - P192-Q3: 처방 문장이 청크 경계에서 분리.
+  - 네 질문 모두 K=5에서 관계 완전성을 충족했다.
+- 현재 결과는 검색 성능에 대한 결과이며, 실제 답변 정확도 및 오연결 감소 효과는 LLM 평가 완료 후 판단한다.
+
+#### 실제 LLM 기반 RAG 비교 실험
+
+- 모델: `gemini-3.1-flash-lite`
+- Temperature: 0
+- 설정: `configs/default.yaml`의 `generation`, `rag_comparison`
+- 실험 데이터: Validation 질문 90개
+- 서술형과 표형을 각각 독립적으로 평가한다.
+- 비교 조건:
+
+  | 조건 ID | 청킹 방법 | 검색 조건 |
+  | --- | --- | --- |
+  | `full_document` | 전체 문서 | 검색 없음 |
+  | `fixed_256_k3` | Fixed 256 | K=3 |
+  | `fixed_256_k5` | Fixed 256 | K=5 |
+  | `simple_rule_k3` | R0 | K=3 |
+  | `fixed_256_b512` | Fixed 256 | Budget=512 |
+  | `simple_rule_b512` | R0 | Budget=512 |
+  | `fixed_256_b768` | Fixed 256 | Budget=768 |
+  | `simple_rule_b768` | R0 | Budget=768 |
+
+- 문서 형식별 720개, 전체 1,440개 답변을 생성한다.
+- 기존 검색 결과를 재사용하며 모든 조건에 동일한 평가용 프롬프트 형식과 LLM 설정을 적용한다.
+- 정답 및 평가용 gold 정보는 답변 생성에 사용하지 않는다.
+- 기존 역할2의 답변 평가 함수를 재사용한다.
+
+실행 방법:
+
+```powershell
+# Full-document 비교
+python -m src.evaluation.run_full_document
+
+# Token-budget 비교
+python -m src.evaluation.run_token_budget
+
+# 실제 LLM 실험 사전 확인
+python -m src.evaluation.run_rag_comparison --doc-format narrative --dry-run
+
+# 실제 답변 생성
+python -m src.evaluation.run_rag_comparison --doc-format narrative --request-interval 5
+
+# 중단된 답변 생성 재개
+python -m src.evaluation.run_rag_comparison --doc-format narrative --request-interval 5 --resume
+
+# 전체 답변 생성 완료 후 평가
+python -m src.evaluation.run_rag_comparison --doc-format narrative --evaluate-only
+```
+
+표형 실험은 `--doc-format table`로 변경한다. 일일 API 할당량에 맞춰 `--max-new-answers`로 신규 답변 수를 제한할 수 있다.
+
+결과 저장 경로:
+
+| 실험 | 경로 (`results/retrieval-200/` 기준) |
+| --- | --- |
+| Top-K 검색 | `retrieval/val/` |
+| Full-document | `full_document/val/` |
+| Token-budget | `token_budget/val/` |
+| 실제 LLM 비교 | `rag_comparison/val/gemini-3.1-flash-lite/{doc_format}/` |
+
+실제 LLM 비교 결과는 `metadata.json`, `answers.jsonl`에 저장하고, 평가 완료 후 `evaluation/` 아래에 `answer_eval.jsonl`, `combined_results.jsonl`, `summary.json`을 저장한다.
+
+#### 테스트 및 남은 작업
+
+- Full-document 및 Token-budget 구현·검증 완료.
+- Token-budget 관련 테스트: 192개 통과.
+- Gemini API 클라이언트 테스트: 41개 통과.
+- RAG 비교 통합 테스트: 1개 통과(Mock LLM 기반 답변 생성·재개·평가).
+- 서술형·표형 RAG 비교 dry-run 완료.
+- 실제 Gemini API 연결 및 답변 생성 확인 완료.
+- 실제 LLM 답변 생성 진행 상황(2026-11-29):
+  - 서술형: 451/720개.
+  - 표형: 0/720개.
+  - 무료 API 일일 할당량으로 인해 나누어 실행 중.
+- RAG 비교 통합 테스트는 로컬 Validation 검색 결과 파일을 필요로 한다.
+- 남은 작업: 실제 LLM 답변 생성 완료 → 답변 평가 → 정확도·오연결·비용 비교 및 오류 분석 → 최종 문서 갱신 → PR.
 
 ## 7. 팀 결정 (2026-11-18)
 
@@ -142,3 +313,37 @@
 - 할 일
   - R0(`simple_rule_chunker.py`)의 offsets 인자 제거 → 원문 텍스트만 입력으로 사용
   - 공통 문장 분리 함수 하나로 경계 라벨 생성과 추론을 통일하고, gold 문장 경계와의 일치율을 측정
+
+### 역할3 추가 실험 작업 규칙 (2026-11-29)
+
+아래 내용은 추가 검색·RAG 비교 실험의 구현 및 재현성 확보를 위한 작업 규칙이다. 최종 평가 조건은 팀 논의 후 확정한다.
+
+- **데이터 분리**
+  - 청크 크기, Top-K, 토큰 예산 등 비교 조건의 탐색은 Validation에서 수행한다.
+  - 최종 Test 결과를 확인한 뒤 비교 조건을 변경하지 않는다.
+  - 환자 단위 split을 모든 청킹 방법에 동일하게 적용한다.
+
+- **검색 및 생성**
+  - 유사도 기반 검색을 사용하는 모든 청킹 방법에서 동일한 임베딩 모델과 검색 범위를 적용한다. Full-document는 임베딩 및 유사도 검색을 사용하지 않는다.
+  - 질문에 해당하는 환자와 문서 형식의 청크만 검색한다.
+  - 원문과 Python 문자 오프셋을 보존한다.
+  - 청킹·임베딩·검색·답변 생성에는 정답, gold 근거, distractor 정보를 사용하지 않는다.
+  - 검색 결과와 답변 생성 결과를 질문 ID 및 실험 조건으로 연결한다.
+  - Full-document 및 Token-budget 비교에서도 기존 공식 평가 함수를 사용한다.
+  - 답변 생성에 사용하는 모델과 프롬프트 설정은 비교 조건 간 동일하게 유지한다.
+
+- **실험 재현성**
+  - 경로, 모델, seed, 실험 후보 등은 `configs/default.yaml`에서 관리한다.
+  - 실험 결과와 메타데이터를 함께 저장한다.
+  - RAG 비교 실험 재개 시 기존 설정, 입력 파일 해시, 프롬프트 해시의 일치 여부를 확인한다.
+  - 이미 생성된 답변은 재개 과정에서 다시 생성하지 않는다.
+  - 서로 다른 비교 조건의 답변은 프롬프트가 같더라도 재사용하지 않는다.
+  - 답변 생성 중 오류가 발생해도 기존에 저장된 결과를 유지한다.
+  - 전체 답변 생성 완료 후 답변 평가를 수행한다.
+
+- **API 및 결과 관리**
+  - Gemini API 키는 `GEMINI_API_KEY` 환경변수로 관리하며 코드·설정 파일·Git에 저장하지 않는다.
+  - API 요청 한도에 맞춰 호출 간격과 실행당 신규 답변 수를 조절한다.
+  - API 오류는 설정된 재시도 정책에 따라 처리한다.
+  - 실험 결과와 인덱스는 `results/` 아래에 저장하며 Git에 포함하지 않는다.
+  - 기존 결과를 임의로 덮어쓰거나 삭제하지 않는다.

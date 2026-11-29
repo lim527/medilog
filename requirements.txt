@@ -9,3 +9,4 @@ torch
 faiss-cpu
 scikit-learn
 pytest
+google-genai

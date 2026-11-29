@@ -70,6 +70,40 @@ retrieval:
   embedding_model: nlpai-lab/KURE-v1   # 임베딩 후보
   top_k_candidates: [1, 3, 5]
 
+  # 동일 토큰 예산 비교 실험 (공통 토크나이저 기준)
+  # Validation 청크 길이 및 기존 검색 토큰 분포를 바탕으로 선정
+  token_budget_candidates: [256, 512, 768, 1024, 1536]
+
+  # 유사도 순위대로 청크를 선택하고 예산 초과 시 종료
+  # 청크 분할 및 건너뛰기 없이 원본 청크 경계를 유지한다.
+  token_budget_policy: prefix
+
+# ===== LLM 답변 생성 설정 =====
+generation:
+  provider: gemini
+  model: gemini-3.1-flash-lite
+  temperature: 0
+
+  # 일시적 API 오류에 대한 재시도 설정
+  max_retries: 5
+  initial_retry_delay_seconds: 2
+  max_retry_delay_seconds: 60
+
+# ===== RAG 비교 실험 설정 =====
+rag_comparison:
+  split: val
+  doc_formats: [narrative, table]
+
+  conditions:
+    - {id: full_document, method: full_document, selection: full_document}
+    - {id: fixed_256_k3, method: fixed_256, selection: top_k, k: 3}
+    - {id: fixed_256_k5, method: fixed_256, selection: top_k, k: 5}
+    - {id: simple_rule_k3, method: simple_rule, selection: top_k, k: 3}
+    - {id: fixed_256_b512, method: fixed_256, selection: token_budget, token_budget: 512}
+    - {id: simple_rule_b512, method: simple_rule, selection: token_budget, token_budget: 512}
+    - {id: fixed_256_b768, method: fixed_256, selection: token_budget, token_budget: 768}
+    - {id: simple_rule_b768, method: simple_rule, selection: token_budget, token_budget: 768}
+
 # ===== 경계 분류 모델 설정 (A안: KLUE-RoBERTa 경계 분류) =====
 # A안 확정(2026-11-18, docs/project_context.md 2장)
 boundary_model:
