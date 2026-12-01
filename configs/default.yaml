@@ -35,6 +35,7 @@ paths:
   patients: data/gold/patients.jsonl            # 가상 환자 정답 JSON
   records: data/synthetic/records.jsonl         # 렌더링된 문서 본문 (청킹·검색 입력, text만)
   record_spans: data/gold/record_spans.jsonl    # 문서별 정답 위치 (spans/date_spans/sentences, 평가·경계 라벨 전용)
+  boundary_models_dir: results/boundary_models  # A안 경계 모델 체크포인트 ({방법 이름}/, Git에 올리지 않음)
 
 # ===== 데이터 분할 =====
 split:
@@ -111,6 +112,12 @@ boundary_model:
   lr: [2e-5, 3e-5]        # 후보 값 (하이퍼파라미터 탐색 대상)
   epochs: 5
   batch_size: [8, 16]     # 후보 값 (하이퍼파라미터 탐색 대상)
-  threshold: 0.5          # 경계 판단 확률 임계값 (초기값, A3에서 Validation으로 선택)
-  max_chunk_tokens: 256   # 경계 분류로 나눈 청크가 넘지 말아야 할 최대 토큰 수 (초기값, A3에서 Validation으로 선택)
+  # 입력 구성 (src/models/boundary_inputs.py, 학습·추론 공용)
+  context_sentences: 2    # A1·A2에서 앞뒤로 붙이는 문맥 문장 수
+  max_length: 256         # 모델 입력 최대 토큰 수 (KLUE 토크나이저 기준)
+  inference_batch_size: 64
+  # 추론 설정 (src/chunking/learned_chunker.py)
+  default_threshold: 0.5  # A0·A1·A2(+Ablation)의 경계 임계값. 최대 청크 크기 제한 없음
+  threshold: 0.5          # A3 경계 판단 확률 임계값 (초기값, A3에서 Validation으로 선택)
+  max_chunk_tokens: 256   # A3 청크 최대 토큰 수, KURE-v1 기준 (초기값, A3에서 Validation으로 선택)
   selection_metric: validation_boundary_f1   # 최종 하이퍼파라미터 선택 기준 (validation Boundary F1)
