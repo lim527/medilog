@@ -172,8 +172,12 @@ def predict_gap_probs(
 
 # ===== 2단계: 확률 → 청크 (모델 없이 도는 순수 함수) =====
 
-def _validate_inputs(spans: list[Span], probs: list[float], threshold: float,
+def _validate_inputs(document_text: str, spans: list[Span], probs: list[float], threshold: float,
                      max_chunk_tokens: int | None) -> None:
+    # 모든 문장(단일 문장·마지막 문장 포함)이 원문 안의 빈 구간이 아닌 범위인지 확인한다
+    for start, end in spans:
+        if not 0 <= start < end <= len(document_text):
+            raise ValueError(f"문장 위치가 원문 범위(0~{len(document_text)})를 벗어납니다: ({start}, {end})")
     if spans and len(probs) != len(spans) - 1:
         raise ValueError(f"경계 확률 수({len(probs)})는 문장 수 - 1({len(spans) - 1})이어야 합니다.")
     if not 0.0 <= threshold <= 1.0:
@@ -204,17 +208,26 @@ def enforce_max_tokens(
     probs: list[float],
     too_long: Callable[[int, int], bool],
 ) -> list[tuple[int, int]]:
-    """너무 긴 문장 그룹을 그 안에서 확률이 가장 높은 틈에서 다시 나눈다 (재귀).
+    """너무 긴 문장 그룹을 그 안에서 확률이 가장 높은 틈에서 다시 나눈다.
 
     문장이 하나만 남으면 한도를 넘어도 그대로 둔다. 확률이 같으면 앞쪽 틈을 고른다 (결과 고정).
+    재귀 대신 스택으로 처리한다: 확률이 모두 같으면 매번 맨 앞 틈에서 나뉘어 깊이가 문장 수만큼
+    깊어지므로, 재귀로는 긴 문서(약 1,000문장 이상)에서 RecursionError가 난다 (#15 리뷰).
+    왼쪽 조각을 먼저 처리하므로 결과 순서는 재귀(왼쪽 → 오른쪽)와 같다.
     """
-    first, last = group
-    if last - first <= 1 or not too_long(first, last):
-        return [group]
-    # 그룹 안의 틈: first ~ last-2 (틈 g = 문장 g와 g+1 사이)
-    cut = max(range(first, last - 1), key=lambda g: (probs[g], -g))
-    return (enforce_max_tokens((first, cut + 1), probs, too_long)
-            + enforce_max_tokens((cut + 1, last), probs, too_long))
+    result: list[tuple[int, int]] = []
+    stack = [group]
+    while stack:
+        first, last = stack.pop()
+        if last - first <= 1 or not too_long(first, last):
+            result.append((first, last))
+            continue
+        # 그룹 안의 틈: first ~ last-2 (틈 g = 문장 g와 g+1 사이)
+        cut = max(range(first, last - 1), key=lambda g: (probs[g], -g))
+        # 스택은 나중에 넣은 것을 먼저 꺼내므로 오른쪽 → 왼쪽 순서로 넣는다
+        stack.append((cut + 1, last))
+        stack.append((first, cut + 1))
+    return result
 
 
 def chunks_from_probs(
@@ -237,7 +250,7 @@ def chunks_from_probs(
         max_chunk_tokens: 청크 최대 토큰 수 (None = 제한 없음)
         count_tokens: 텍스트 → 토큰 수 (기본: 공통 KURE-v1 토크나이저, 특수 토큰 제외)
     """
-    _validate_inputs(spans, probs, threshold, max_chunk_tokens)
+    _validate_inputs(document_text, spans, probs, threshold, max_chunk_tokens)
     if not spans:
         return []
 
