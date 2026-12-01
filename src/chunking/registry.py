@@ -73,12 +73,12 @@ def _simple_rule_chunker(config: dict[str, Any]) -> ChunkFn:
     return chunk_records
 
 
-def _learned_chunker(method: str) -> ChunkFn:
+def _learned_chunker(method: str, config: dict[str, Any]) -> ChunkFn:
     def chunk_records(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        raise NotImplementedError(
-            f"{method}: A안 경계 모델 학습(src/models/train_boundary.py)과 "
-            "learned_chunker.py 구현 후에 쓸 수 있습니다."
-        )
+        from src.chunking.learned_chunker import chunk_all_documents
+
+        # 체크포인트가 없으면 learned_chunker가 FileNotFoundError로 알려 준다
+        return chunk_all_documents(records, method, config)
 
     return chunk_records
 
@@ -94,4 +94,4 @@ def get_chunker(chunk_method: str, config: dict[str, Any]) -> ChunkFn:
         return _fixed_chunker(int(chunk_method.removeprefix("fixed_")))
     if chunk_method == SIMPLE_RULE:
         return _simple_rule_chunker(config)
-    return _learned_chunker(chunk_method)
+    return _learned_chunker(chunk_method, config)

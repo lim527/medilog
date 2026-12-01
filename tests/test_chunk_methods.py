@@ -51,9 +51,13 @@ def test_unknown_method_rejected():
         get_chunker("learned", CONFIG)
 
 
-def test_learned_not_implemented_yet():
-    with pytest.raises(NotImplementedError):
-        get_chunker("learned_a0", CONFIG)([{"text": "x", "document_id": "P001-narrative", "patient_id": "P001"}])
+def test_learned_without_checkpoint_raises(tmp_path):
+    # 체크포인트 폴더가 없으면 조용히 넘어가지 않고 FileNotFoundError를 낸다
+    real = run_evaluation.CONFIG
+    config = {**real, "chunking": {**real["chunking"], **CONFIG["chunking"]},
+              "paths": {**real["paths"], "boundary_models_dir": str(tmp_path / "none")}}
+    with pytest.raises(FileNotFoundError):
+        get_chunker("learned_a0", config)([{"text": "x", "document_id": "P001-narrative", "patient_id": "P001"}])
 
 
 RECORDS = [{"document_id": "P001-narrative", "patient_id": "P001", "format": "narrative",

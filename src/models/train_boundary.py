@@ -7,6 +7,13 @@ KLUE-RoBERTa-base(configs/default.yaml의 boundary_model.backbone)를 파인튜�
 src/chunking/learned_chunker.py에서 로드해서 사용한다.
 
 A안은 2026-11-18에 확정됐다 (docs/project_context.md 2장). 현재는 뼈대만 있다.
+
+추론(learned_chunker.py)과 맞춰야 하는 약속:
+    - 모델 입력은 src/models/boundary_inputs.py의 build_gap_inputs()로 만든다 (A0/A1/A2·Ablation 공용).
+      틈 i의 입력 = (text_a, text_b), 라벨 = boundary_labels.jsonl의 같은 문장 쌍 라벨
+    - AutoModelForSequenceClassification(num_labels=2, label 1 = 경계)로 학습하고,
+      save_pretrained로 모델과 토크나이저를 {paths.boundary_models_dir}/{방법 이름}/ 에 함께 저장한다
+      (예: results/boundary_models/learned_a2/. A3는 따로 학습하지 않고 learned_a2를 쓴다)
 체크포인트(*.pt, *.bin, *.safetensors)는 .gitignore에 의해 커밋되지 않는다.
 """
 
