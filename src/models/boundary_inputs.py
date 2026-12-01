@@ -121,6 +121,19 @@ def _info_prefix(date: str | None, drugs: list[str], features: InputFeatures) ->
     return " ".join(parts) + " " if parts else ""
 
 
+def encode_pairs(tokenizer, pairs, max_length: int):
+    """(text_a, text_b) 쌍 목록 → 모델 입력 텐서 (학습·추론 공용).
+
+    klue/roberta-base 토크나이저는 문장 쌍의 두 번째 문장에 token_type_ids=1을 주지만
+    모델은 type_vocab_size=1이라 1번 임베딩이 없다 → token_type_ids를 넘기지 않는다.
+    """
+    return tokenizer(
+        [a for a, _ in pairs], [b for _, b in pairs],
+        truncation=True, max_length=max_length, padding=True,
+        return_tensors="pt", return_token_type_ids=False,
+    )
+
+
 def build_gap_inputs(
     sentences: list[str],
     features: InputFeatures,

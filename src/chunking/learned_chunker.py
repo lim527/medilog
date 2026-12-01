@@ -48,7 +48,7 @@ import yaml
 
 from src.chunking.fixed_chunker import extract_dates, extract_drug_names, load_tokenizer
 from src.chunking.sentence_splitter import DEFAULT_BACKEND, split_sentence_spans
-from src.models.boundary_inputs import build_gap_inputs, parse_variant
+from src.models.boundary_inputs import build_gap_inputs, encode_pairs, parse_variant
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
@@ -128,11 +128,7 @@ class BoundaryModel:
         with torch.inference_mode():
             for i in range(0, len(pairs), self.batch_size):
                 batch = pairs[i: i + self.batch_size]
-                enc = self.tokenizer(
-                    [a for a, _ in batch], [b for _, b in batch],
-                    truncation=True, max_length=self.max_length,
-                    padding=True, return_tensors="pt",
-                ).to(self.device)
+                enc = encode_pairs(self.tokenizer, batch, self.max_length).to(self.device)
                 logits = self.model(**enc).logits
                 probs.extend(torch.softmax(logits.float(), dim=-1)[:, 1].tolist())
         return probs
