@@ -243,3 +243,7 @@ credentials.json
 # 실험 결과물 (큰 파일 위주, 코드로 재생성 가능)
 results/*
 !results/.gitkeep
+# 경계 모델 지표(작은 json)만 커밋. 모델 체크포인트(results/boundary_models/)는 계속 무시
+!results/boundary/
+results/boundary/*
+!results/boundary/*_metrics.json
