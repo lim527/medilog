@@ -4,14 +4,20 @@ import json
 from pathlib import Path
 
 from src.chunking.fixed_chunker import chunk_document
+from src.retrieval.build_indexes import load_config
 
 
 def main():
-    # 실제 문서 데이터 경로
-    records_path = Path("data/synthetic/records.jsonl")
+    # 프로젝트 공통 설정을 불러온다.
+    config = load_config()
 
-    # 실험에 사용할 청크 크기 후보
-    chunk_sizes = [64, 128, 256, 512, 1024]
+    project_root = Path(__file__).resolve().parents[1]
+
+    # 설정에 정의된 원본 문서 경로를 사용한다.
+    records_path = project_root / config["paths"]["records"]
+
+    # 설정에 정의된 청크 크기 후보를 사용한다.
+    chunk_sizes = config["chunking"]["chunk_size_candidates"]
 
     # 청크 크기별 결과 저장
     results = {}

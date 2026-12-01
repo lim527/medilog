@@ -9,8 +9,10 @@
   --methods로 src/chunking/registry.py에 등록된 다른 방법(simple_rule, learned_a0 등)을 지정할 수 있다
 - 문서 형식: table, narrative
 - Top-K: configs/default.yaml의 retrieval.top_k_candidates
+- 데이터 분할: all(기본), train, val, test
+  --split으로 평가할 환자 분할을 지정한다.
 
-결과 저장 (results/retrieval/retrieval_results.jsonl 한 파일):
+결과 저장 (results/retrieval-200/retrieval/{split}/retrieval_results.jsonl):
 - 이번에 실행한 청킹 방법의 행만 새 결과로 바꾸고, 다른 방법의 행은 그대로 둔다.
 - 저장 전에 (qid, chunk_method, doc_format, k) 4개 키가 겹치는지 검사하고, 겹치면 저장하지 않고 에러를 낸다
   (역할 2 평가 코드 evaluate_answers.join_with_retrieval()과 같은 키 규칙).
@@ -18,6 +20,8 @@
 실행 (저장소 최상위 폴더에서):
     python -m src.evaluation.run_evaluation                         # 기존과 같음: fixed_* 전체
     python -m src.evaluation.run_evaluation --methods simple_rule   # simple_rule 행만 추가·교체
+    python -m src.evaluation.run_evaluation --methods fixed_256 --split val
+    python -m src.evaluation.run_evaluation --methods simple_rule --split test
 
 검색에는 질문 텍스트와 환자 ID만 사용하며,
 정답 및 근거 정보는 평가 단계에서만 사용한다.
@@ -37,6 +41,12 @@ from src.evaluation.evaluate_retrieval import (
     evaluate_retrieval,
     load_rx_spans,
     read_jsonl,
+)
+from src.preprocess.split_dataset import load_splits, check_splits
+from src.retrieval.build_indexes import (
+    get_index_root,
+    load_records,
+    compute_dataset_hash,
 )
 
 
@@ -74,22 +84,92 @@ EMBEDDING_MODEL = CONFIG["retrieval"]["embedding_model"]
 QUESTIONS_PATH = PROJECT_ROOT / CONFIG["paths"]["questions"]
 RECORD_SPANS_PATH = PROJECT_ROOT / CONFIG["paths"]["record_spans"]
 
-RETRIEVAL_RESULTS_PATH = (
-    PROJECT_ROOT
-    / CONFIG["paths"]["results_dir"]
-    / "retrieval"
-    / "retrieval_results.jsonl"
-)
+AVAILABLE_SPLITS = ("all", "train", "val", "test")
+
+
+def get_retrieval_results_path(split="all"):
+    """선택한 split의 검색 평가 결과 저장 경로를 반환한다."""
+
+    if split not in AVAILABLE_SPLITS:
+        raise ValueError(f"지원하지 않는 split입니다: {split}")
+
+    return (
+        PROJECT_ROOT
+        / CONFIG["paths"]["experiment_results_dir"]
+        / "retrieval"
+        / split
+        / "retrieval_results.jsonl"
+    )
+
+
+RETRIEVAL_RESULTS_PATH = get_retrieval_results_path()
 
 CHUNK_METHOD = CHUNK_METHODS[0]
 DOC_FORMAT = DOC_FORMATS[0]
 
 
-def load_evaluation_data():
-    """평가 질문과 처방 근거 데이터를 불러온다."""
+def filter_questions_by_split(questions, split="all"):
+    """환자 단위 분할 정보를 기준으로 평가 질문을 선택한다."""
+
+    if split not in AVAILABLE_SPLITS:
+        raise ValueError(f"지원하지 않는 split입니다: {split}")
+
+    if not questions:
+        raise ValueError("평가 질문이 없습니다.")
+
+    # all은 기존과 같이 전체 질문을 사용한다.
+    if split == "all":
+        return questions
+
+    # 기존 환자 분할 파일을 불러온다.
+    splits_dir = PROJECT_ROOT / CONFIG["paths"]["splits_dir"]
+    splits = load_splits(splits_dir)
+
+    # 원본 문서의 전체 환자 목록을 확인한다.
+    records_path = PROJECT_ROOT / CONFIG["paths"]["records"]
+    records = load_records(records_path)
+
+    patient_ids = {record["patient_id"] for record in records}
+
+    # 분할 간 환자 중복 및 전체 환자 목록 일치 여부를 검증한다.
+    check_splits(splits, sorted(patient_ids))
+
+    # 질문에 분할되지 않은 환자가 포함되어 있는지 확인한다.
+    question_patient_ids = {
+        question["patient_id"] for question in questions
+    }
+
+    unknown_patient_ids = question_patient_ids - patient_ids
+
+    if unknown_patient_ids:
+        raise ValueError(
+            f"원본 문서에 없는 환자의 질문이 있습니다: "
+            f"{sorted(unknown_patient_ids)}"
+        )
+
+    # 선택한 split에 속한 환자의 질문만 남긴다.
+    selected_patient_ids = set(splits[split])
+
+    selected_questions = [
+        question
+        for question in questions
+        if question["patient_id"] in selected_patient_ids
+    ]
+
+    if not selected_questions:
+        raise ValueError(f"{split} split에 평가 질문이 없습니다.")
+
+    return selected_questions
+
+
+def load_evaluation_data(split="all"):
+    """선택한 split의 평가 질문과 처방 근거 데이터를 불러온다."""
 
     # 평가 질문 JSONL 파일 읽기
     questions = read_jsonl(str(QUESTIONS_PATH))
+
+    # 선택한 split에 해당하는 질문만 남긴다.
+    questions = filter_questions_by_split(questions, split)
 
     # 처방 근거 JSONL 파일 읽기
     record_spans = read_jsonl(str(RECORD_SPANS_PATH))
@@ -100,34 +180,65 @@ def load_evaluation_data():
     return questions, rx_spans
 
 
-def load_search_index(chunk_method=CHUNK_METHOD):
-    """지정한 청킹 방법의 FAISS 인덱스와 청크 데이터를 불러온다."""
+def load_search_index(
+    chunk_method: str = CHUNK_METHOD,
+):
+    """현재 데이터셋과 일치하는 확장 실험 인덱스를 불러온다."""
 
-    # 청킹 방법에 해당하는 인덱스 폴더
-    index_dir = (
-        PROJECT_ROOT
-        / CONFIG["paths"]["results_dir"]
-        / "indexes"
-        / chunk_method
-        / "all"
-    )
+    index_dir = get_index_root(CONFIG) / chunk_method / "all"
 
-    # FAISS 인덱스 파일 경로
     index_path = index_dir / "index.faiss"
-
-    # 인덱스에 대응하는 청크 목록 경로
     chunks_path = index_dir / "chunks.json"
+    metadata_path = index_dir / "metadata.json"
 
-    # FAISS 인덱스 불러오기
+    # 인덱스에 필요한 파일이 모두 존재하는지 확인한다.
+    for path in (index_path, chunks_path, metadata_path):
+        if not path.is_file():
+            raise FileNotFoundError(
+                f"인덱스 파일이 없습니다: {path}\n"
+                "확장 실험 인덱스를 먼저 생성해 주세요."
+            )
+
+    # 인덱스 생성 당시의 메타데이터를 불러온다.
+    with metadata_path.open("r", encoding="utf-8") as f:
+        metadata = json.load(f)
+
+    # 현재 원본 문서의 데이터셋 해시를 계산한다.
+    records_path = PROJECT_ROOT / CONFIG["paths"]["records"]
+    records = load_records(records_path)
+    dataset_hash = compute_dataset_hash(records)
+
+    # 현재 데이터셋과 인덱스 생성 당시 데이터셋을 비교한다.
+    if metadata.get("dataset_hash") != dataset_hash:
+        raise ValueError(
+            "현재 데이터셋과 인덱스의 데이터셋이 일치하지 않습니다. "
+            "인덱스를 다시 생성해 주세요."
+        )
+
+    # 임베딩 모델 및 청킹 방법을 확인한다.
+    if metadata.get("embedding_model") != EMBEDDING_MODEL:
+        raise ValueError("인덱스의 임베딩 모델이 현재 설정과 다릅니다.")
+
+    if metadata.get("chunk_method") != chunk_method:
+        raise ValueError("인덱스의 청킹 방법이 현재 설정과 다릅니다.")
+
+    # FAISS 인덱스와 청크를 불러온다.
     index = faiss.read_index(str(index_path))
 
-    # 청크 데이터 불러오기
-    with open(chunks_path, "r", encoding="utf-8") as f:
+    with chunks_path.open("r", encoding="utf-8") as f:
         chunks = json.load(f)
 
-    # 인덱스 벡터 수와 청크 수가 일치하는지 확인
+    # 벡터 개수와 청크 개수를 확인한다.
     if index.ntotal != len(chunks):
-        raise ValueError("FAISS 인덱스와 청크 개수가 일치하지 않습니다.")
+        raise ValueError(
+            "인덱스의 벡터 수와 청크 수가 일치하지 않습니다."
+        )
+
+    # 임베딩 벡터 차원을 확인한다.
+    if index.d != metadata.get("embedding_dim"):
+        raise ValueError(
+            "인덱스의 벡터 차원과 메타데이터가 일치하지 않습니다."
+        )
 
     return index, chunks
 
@@ -223,7 +334,7 @@ def save_retrieval_results(rows, output_path=RETRIEVAL_RESULTS_PATH):
     os.replace(tmp_path, output_path)
 
 
-def main(chunk_methods=None):
+def main(chunk_methods=None, split="all"):
     """청킹 방법과 문서 형식별로 검색 성능을 평가한다.
 
     chunk_methods를 생략하면 기존과 같이 CHUNK_METHODS(fixed_* 전체)를 평가한다.
@@ -240,8 +351,13 @@ def main(chunk_methods=None):
                 f"(가능: {', '.join(AVAILABLE_CHUNK_METHODS)})"
             )
 
-    # 1. 평가 질문과 처방 근거 불러오기
-    questions, rx_spans = load_evaluation_data()
+    # 1. 선택한 split의 평가 질문과 처방 근거 불러오기
+    output_path = get_retrieval_results_path(split)
+    questions, rx_spans = load_evaluation_data(split)
+
+    print(f"평가 split: {split}")
+    print(f"평가 환자 수: {len({q['patient_id'] for q in questions})}")
+    print(f"평가 질문 수: {len(questions)}")
 
     # 2. 설정 파일에 지정된 임베딩 모델을 한 번만 불러오기
     model = SentenceTransformer(EMBEDDING_MODEL)
@@ -289,30 +405,50 @@ def main(chunk_methods=None):
                 if no_date is not None:
                     # 보조 지표: 날짜 문장을 뺀 관계 완전성 (evaluate_retrieval.py 모듈 설명 참고)
                     print(f"관계 완전성(날짜 제외, 보조): {no_date:.4f}")
-                print(
-                    f"Distractor Contamination: "
-                    f"{summary['all']['distractor_contamination']:.4f}"
-                )
+                contamination = summary["all"]["distractor_contamination"]
+
+                if contamination is None:
+                    print("Distractor Contamination: 미산출")
+                else:
+                    print(f"Distractor Contamination: {contamination:.4f}")
                 print(
                     f"평균 검색 토큰 수: "
                     f"{summary['all']['retrieved_token_count']:.1f}"
                 )
 
-    # 7. 전체 평가 결과를 JSONL 파일로 저장
-    save_retrieval_results(all_rows)
+    # 7. 선택한 split의 평가 결과를 JSONL 파일로 저장
+    save_retrieval_results(all_rows, output_path)
 
-    print(f"\n전체 평가 결과 저장 완료: {RETRIEVAL_RESULTS_PATH}")
+    print(f"\n전체 평가 결과 저장 완료: {output_path}")
     print(f"저장된 평가 결과 수: {len(all_rows)}")
 
 
 def parse_args(argv=None):
-    parser = argparse.ArgumentParser(description="청킹 방법별 검색 성능 평가")
-    parser.add_argument(
-        "--methods", nargs="+", default=None,
-        help="평가할 청킹 방법 이름 (예: simple_rule). 생략하면 fixed_* 전체. 결과 파일에서 이 방법 행만 바뀐다",
+    parser = argparse.ArgumentParser(
+        description="청킹 방법별 검색 성능 평가"
     )
+
+    parser.add_argument(
+        "--methods",
+        nargs="+",
+        default=None,
+        help=(
+            "평가할 청킹 방법 이름 (예: simple_rule). "
+            "생략하면 fixed_* 전체. "
+            "결과 파일에서 이 방법 행만 바뀐다"
+        ),
+    )
+
+    parser.add_argument(
+        "--split",
+        choices=AVAILABLE_SPLITS,
+        default="all",
+        help="평가할 환자 데이터 분할 (기본값: all)",
+    )
+
     return parser.parse_args(argv)
 
 
 if __name__ == "__main__":
-    main(parse_args().methods)
+    args = parse_args()
+    main(chunk_methods=args.methods, split=args.split)

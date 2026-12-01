@@ -223,27 +223,81 @@ def test_run_rag_questions(tmp_path):
     assert len(saved_rows) == 2
 
 
-def test_run_rag_experiment(tmp_path, monkeypatch):
-    """설정, 질문 로딩, 검색, 답변 저장의 연결을 검증한다."""
+@pytest.mark.parametrize("split", ["all", "train", "val", "test"])
+@pytest.mark.parametrize("use_default_path", [True, False])
+@pytest.mark.parametrize("k", [1, 3, 5])
+def test_run_rag_experiment(
+    tmp_path, monkeypatch, split, use_default_path, k
+):
+    """Split별 질문 선택, 검색, 답변 생성 및 저장을 검증한다."""
+
     import sys
     import types
     import src.evaluation.run_rag as rag
     import src.evaluation.run_evaluation as evaluation
 
+    # 테스트용 환자 Split을 구성한다.
+    splits = {
+        "train": ["P001"],
+        "val": ["P002"],
+        "test": ["P003"],
+    }
+
     # 테스트용 질문 파일을 생성한다.
     questions_path = tmp_path / "questions.jsonl"
+
     questions = [
         {
-            "qid": "Q001",
-            "patient_id": "P001",
-            "question": "현재 복용량은 얼마인가요?",
-            "answer": "80mg",
+            "qid": f"Q{i:03d}",
+            "patient_id": f"P{i:03d}",
+            "question": f"환자 {i}의 현재 복용량은 얼마인가요?",
+            "answer": "GOLD_ANSWER_SENTINEL",
+            "gold_evidence_spans": ["GOLD_EVIDENCE_SENTINEL"],
+            "distractor_spans": ["DISTRACTOR_SENTINEL"],
         }
+        for i in range(1, 4)
     ]
 
     with questions_path.open("w", encoding="utf-8") as f:
         for question in questions:
             f.write(json.dumps(question, ensure_ascii=False) + "\n")
+
+    # 테스트용 원본 문서를 생성한다.
+    records_path = tmp_path / "records.jsonl"
+
+    records = [
+        {
+            "document_id": f"P{i:03d}-{fmt}",
+            "patient_id": f"P{i:03d}",
+            "format": fmt,
+            "text": "현재 복용량은 80mg입니다.",
+        }
+        for i in range(1, 4)
+        for fmt in ("table", "narrative")
+    ]
+
+    with records_path.open("w", encoding="utf-8") as f:
+        for record in records:
+            f.write(json.dumps(record, ensure_ascii=False) + "\n")
+
+    # 테스트용 Split 파일을 생성한다.
+    splits_dir = tmp_path / "splits"
+    splits_dir.mkdir()
+
+    split_data = {
+        "seed": 42,
+        "ratios": {
+            "train": 0.7,
+            "val": 0.15,
+            "test": 0.15,
+        },
+        **splits,
+    }
+
+    (splits_dir / "patient_split.json").write_text(
+        json.dumps(split_data, ensure_ascii=False),
+        encoding="utf-8",
+    )
 
     # 실제 프로젝트 경로 대신 임시 경로를 사용한다.
     monkeypatch.setattr(
@@ -252,16 +306,34 @@ def test_run_rag_experiment(tmp_path, monkeypatch):
         str(tmp_path / "src" / "evaluation" / "run_rag.py"),
     )
 
+    monkeypatch.setattr(
+        evaluation,
+        "PROJECT_ROOT",
+        tmp_path,
+    )
+
     config = {
         "chunking": {"chunk_size_candidates": [256]},
         "retrieval": {
-            "top_k_candidates": [3],
+            "top_k_candidates": [1, 3, 5],
             "embedding_model": "fake-model",
         },
-        "paths": {"questions": "questions.jsonl"},
+        "paths": {
+            "questions": "questions.jsonl",
+            "records": "records.jsonl",
+            "splits_dir": "splits",
+            "results_dir": "results",
+            "experiment_results_dir": "results/retrieval-200",
+        },
     }
 
-    monkeypatch.setattr(evaluation, "load_config", lambda: config)
+    monkeypatch.setattr(
+        evaluation, "load_config", lambda: config
+    )
+
+    monkeypatch.setattr(
+        evaluation, "CONFIG", config
+    )
 
     # 실제 FAISS 인덱스 대신 가짜 객체를 사용한다.
     monkeypatch.setattr(
@@ -283,22 +355,36 @@ def test_run_rag_experiment(tmp_path, monkeypatch):
         fake_module,
     )
 
+    searched_patients = []
+    searched_ks = []
+    llm_prompts = []
+
     def fake_create_search_fn(model, index, chunks, doc_format):
         assert isinstance(model, FakeModel)
         assert index == "fake-index"
         assert chunks == ["fake-chunk"]
         assert doc_format == "table"
 
-        def fake_search(search_input, k):
-            # 정답 필드가 검색 함수에 전달되지 않아야 한다.
+        def fake_search(search_input, search_k):
+            # 정답 관련 필드가 검색 함수에 전달되지 않아야 한다.
             assert set(search_input) == {"question", "patient_id"}
-            assert k == 3
+
+            # 지정한 K와 관계없이 최대 K로 검색해야 한다.
+            assert search_k == 5
+
+            patient_id = search_input["patient_id"]
+
+            searched_patients.append(patient_id)
+            searched_ks.append(search_k)
 
             return [
                 {
-                    "chunk_id": "P001-table-fixed_256-0001",
-                    "text": "현재 복용량은 80mg입니다.",
+                    "chunk_id": (
+                        f"{patient_id}-table-fixed_256-{i:04d}"
+                    ),
+                    "text": f"CONTEXT_{i:02d}: 현재 복용량은 80mg입니다.",
                 }
+                for i in range(1, 6)
             ]
 
         return fake_search
@@ -310,27 +396,95 @@ def test_run_rag_experiment(tmp_path, monkeypatch):
     )
 
     def fake_llm(prompt):
-        assert "현재 복용량은 얼마인가요?" in prompt
-        assert "현재 복용량은 80mg입니다." in prompt
+        llm_prompts.append(prompt)
+
+        # 정답 관련 정보가 프롬프트에 포함되지 않아야 한다.
+        assert "GOLD_ANSWER_SENTINEL" not in prompt
+        assert "GOLD_EVIDENCE_SENTINEL" not in prompt
+        assert "DISTRACTOR_SENTINEL" not in prompt
+
+        # 선택한 K만큼의 청크만 전달되는지 확인한다.
+        for i in range(1, 6):
+            marker = f"CONTEXT_{i:02d}"
+
+            if i <= k:
+                assert marker in prompt
+            else:
+                assert marker not in prompt
+
         return "80mg"
 
-    output_path = tmp_path / "results" / "rag_answers.jsonl"
+    # 기존 파일럿 결과가 보존되는지 확인한다.
+    pilot_path = (
+        tmp_path
+        / "results"
+        / "rag"
+        / f"fixed_256_table_k{k}.jsonl"
+    )
+
+    pilot_path.parent.mkdir(parents=True, exist_ok=True)
+    pilot_path.write_text("기존 파일럿 결과\n", encoding="utf-8")
+    original_pilot = pilot_path.read_bytes()
+
+    if use_default_path:
+        output_path = (
+            tmp_path
+            / "results"
+            / "retrieval-200"
+            / "rag"
+            / split
+            / f"fixed_256_table_k{k}.jsonl"
+        )
+    else:
+        output_path = tmp_path / "results" / "rag_answers.jsonl"
 
     rows = rag.run_rag_experiment(
         llm_fn=fake_llm,
         chunk_method="fixed_256",
         doc_format="table",
-        k=3,
-        output_path=output_path,
+        k=k,
+        output_path=None if use_default_path else output_path,
+        split=split,
     )
 
-    assert len(rows) == 1
-    assert rows[0]["qid"] == "Q001"
-    assert rows[0]["answer"] == "80mg"
-    assert rows[0]["retrieved_chunk_ids"] == [
-        "P001-table-fixed_256-0001"
+    # Split별로 선택되어야 하는 환자를 확인한다.
+    expected_patients = (
+        ["P001", "P002", "P003"]
+        if split == "all"
+        else splits[split]
+    )
+
+    expected_questions = [
+        question
+        for question in questions
+        if question["patient_id"] in expected_patients
     ]
 
+    # 선택된 질문만 검색 및 생성에 사용되어야 한다.
+    assert searched_patients == expected_patients
+    assert searched_ks == [5] * len(expected_questions)
+    assert len(llm_prompts) == len(expected_questions)
+    assert len(rows) == len(expected_questions)
+
+    for row, question in zip(rows, expected_questions):
+        patient_id = question["patient_id"]
+
+        assert row == {
+            "qid": question["qid"],
+            "chunk_method": "fixed_256",
+            "doc_format": "table",
+            "k": k,
+            "retrieved_chunk_ids": [
+                f"{patient_id}-table-fixed_256-{i:04d}"
+                for i in range(1, k + 1)
+            ],
+            "answer": "80mg",
+        }
+
+    # 기존 파일럿 결과가 변경되지 않아야 한다.
+    assert pilot_path.read_bytes() == original_pilot
+
+    # 결과 저장 경로와 JSONL 내용을 확인한다.
     assert output_path.exists()
 
     with output_path.open("r", encoding="utf-8") as f:
@@ -570,9 +724,9 @@ def test_run_rag_questions_resume_rejects_duplicate_qids(tmp_path):
     with pytest.raises(ValueError, match="중복 qid"):
         run_rag_questions(
             questions=[{
-                "qid": "q2",
+                "qid": "q1",
                 "patient_id": "P001",
-                "question": "질문 2",
+                "question": "질문 1",
             }],
             search_fn=fake_search,
             llm_fn=fake_llm,
@@ -584,3 +738,167 @@ def test_run_rag_questions_resume_rejects_duplicate_qids(tmp_path):
         )
 
     assert output_path.read_text(encoding="utf-8") == original_text
+
+
+@pytest.mark.parametrize("resume", [True, False])
+def test_run_rag_questions_rejects_duplicate_input_qids(
+    tmp_path, resume
+):
+    """입력 질문에 중복 qid가 있으면 실행하지 않는다."""
+
+    from src.evaluation.run_rag import run_rag_questions
+
+    output_path = tmp_path / "answers.jsonl"
+    output_path.write_text("기존 결과\n", encoding="utf-8")
+    original_bytes = output_path.read_bytes()
+
+    questions = [
+        {
+            "qid": "q1",
+            "patient_id": "P001",
+            "question": "질문 1",
+        },
+        {
+            "qid": "q1",
+            "patient_id": "P001",
+            "question": "질문 2",
+        },
+    ]
+
+    def fake_search(search_input, k):
+        raise AssertionError("중복 질문을 검색하면 안 됩니다.")
+
+    def fake_llm(prompt):
+        raise AssertionError("LLM을 호출하면 안 됩니다.")
+
+    with pytest.raises(ValueError, match="입력 질문에 중복 qid"):
+        run_rag_questions(
+            questions=questions,
+            search_fn=fake_search,
+            llm_fn=fake_llm,
+            chunk_method="fixed_256",
+            doc_format="table",
+            k=3,
+            output_path=output_path,
+            resume=resume,
+        )
+
+    # 검증 실패 시 기존 파일을 변경하지 않아야 한다.
+    assert output_path.read_bytes() == original_bytes
+
+
+def test_run_rag_questions_resume_rejects_unknown_qid(tmp_path):
+    """현재 실행 대상에 없는 qid가 저장되어 있으면 재개하지 않는다."""
+
+    from src.evaluation.run_rag import run_rag_questions
+
+    output_path = tmp_path / "answers.jsonl"
+
+    existing_row = {
+        "qid": "train_q1",
+        "chunk_method": "fixed_256",
+        "doc_format": "table",
+        "k": 3,
+        "retrieved_chunk_ids": ["old_chunk"],
+        "answer": "기존 답변",
+    }
+
+    output_path.write_text(
+        json.dumps(existing_row, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+    )
+
+    original_bytes = output_path.read_bytes()
+
+    questions = [
+        {
+            "qid": "val_q1",
+            "patient_id": "P002",
+            "question": "Validation 질문",
+        },
+    ]
+
+    def fake_search(search_input, k):
+        raise AssertionError("다른 Split의 결과가 있으면 검색하면 안 됩니다.")
+
+    def fake_llm(prompt):
+        raise AssertionError("LLM을 호출하면 안 됩니다.")
+
+    with pytest.raises(
+        ValueError,
+        match="현재 실험에 포함되지 않은 qid",
+    ):
+        run_rag_questions(
+            questions=questions,
+            search_fn=fake_search,
+            llm_fn=fake_llm,
+            chunk_method="fixed_256",
+            doc_format="table",
+            k=3,
+            output_path=output_path,
+            resume=True,
+        )
+
+    assert output_path.read_bytes() == original_bytes
+
+
+def test_run_rag_experiment_rejects_invalid_split(
+    tmp_path, monkeypatch
+):
+    """잘못된 Split은 검색 및 모델 로딩 전에 차단한다."""
+
+    import src.evaluation.run_rag as rag
+    import src.evaluation.run_evaluation as evaluation
+
+    config = {
+        "chunking": {"chunk_size_candidates": [256]},
+        "retrieval": {
+            "top_k_candidates": [1, 3, 5],
+            "embedding_model": "fake-model",
+        },
+        "paths": {
+            "questions": "questions.jsonl",
+            "experiment_results_dir": "results/retrieval-200",
+        },
+    }
+
+    monkeypatch.setattr(
+        evaluation, "load_config", lambda: config
+    )
+
+    def fail_load_index(*args, **kwargs):
+        raise AssertionError("잘못된 Split에서는 인덱스를 읽으면 안 됩니다.")
+
+    monkeypatch.setattr(
+        evaluation,
+        "load_search_index",
+        fail_load_index,
+    )
+
+    def fake_llm(prompt):
+        raise AssertionError("LLM을 호출하면 안 됩니다.")
+
+    output_path = tmp_path / "answers.jsonl"
+
+    with pytest.raises(ValueError, match="split은"):
+        rag.run_rag_experiment(
+            llm_fn=fake_llm,
+            chunk_method="fixed_256",
+            doc_format="table",
+            k=3,
+            output_path=output_path,
+            split="invalid",
+        )
+
+    assert not output_path.exists()
+
+
+def test_run_rag_experiment_default_split():
+    """기존 호출 방식의 기본 Split이 all인지 확인한다."""
+
+    import inspect
+    from src.evaluation.run_rag import run_rag_experiment
+
+    signature = inspect.signature(run_rag_experiment)
+
+    assert signature.parameters["split"].default == "all"
