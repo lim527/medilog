@@ -177,6 +177,71 @@ def test_max_tokens_ties_pick_earlier_gap():
     assert lc.enforce_max_tokens((0, 3), [0.5, 0.5], lambda f, l: l - f > 2) == [(0, 1), (1, 3)]
 
 
+def _recursive_reference(group, probs, too_long):
+    """#15 이전의 재귀 구현 (분할 우선순위·동률 처리 비교 기준)."""
+    first, last = group
+    if last - first <= 1 or not too_long(first, last):
+        return [group]
+    cut = max(range(first, last - 1), key=lambda g: (probs[g], -g))
+    return (_recursive_reference((first, cut + 1), probs, too_long)
+            + _recursive_reference((cut + 1, last), probs, too_long))
+
+
+def test_max_tokens_same_result_as_recursive_version():
+    import random
+
+    rng = random.Random(CONFIG["seed"])
+    for _ in range(300):
+        n = rng.randint(1, 40)
+        # 동률이 자주 나오도록 확률을 몇 개 값으로만 뽑는다
+        probs = [rng.choice([0.1, 0.3, 0.3, 0.7]) for _ in range(n - 1)]
+        sizes = [rng.randint(1, 10) for _ in range(n)]
+        limit = rng.randint(1, 30)
+
+        def too_long(f, l):
+            return sum(sizes[f:l]) > limit
+
+        assert lc.enforce_max_tokens((0, n), probs, too_long) == _recursive_reference((0, n), probs, too_long)
+
+
+def test_max_tokens_long_document_without_recursion_error():
+    # 확률이 모두 같고 한 문장씩 나눠야 하는 1,100문장 → 재귀 구현은 RecursionError (#15 리뷰)
+    n = 1100
+    groups = lc.enforce_max_tokens((0, n), [0.5] * (n - 1), lambda f, l: l - f > 1)
+    assert groups == [(i, i + 1) for i in range(n)]
+
+
+def test_chunks_from_probs_long_document_one_sentence_each():
+    n = 1100
+    text = " ".join(f"문장{i}." for i in range(n))
+    spans = spans_of(text)
+    assert len(spans) == n
+    chunks = lc.chunks_from_probs(text, "D", "P", "learned_a3", spans, [0.5] * (n - 1), 0.9,
+                                  max_chunk_tokens=1, count_tokens=char_count)
+    assert [(c["start"], c["end"]) for c in chunks] == spans
+
+
+@pytest.mark.parametrize("spans", [
+    [(-1, 5)],                                   # 단일 문장, 음수 시작
+    [(0, len(NARRATIVE) + 1)],                   # 단일 문장, 원문 길이 초과
+    [(3, 3)],                                    # 단일 문장, 빈 구간
+    [(0, 5), (6, len(NARRATIVE) + 10)],          # 마지막 문장이 원문 길이 초과
+    [(-2, 5), (6, 10)],                          # 첫 문장 음수 시작
+])
+def test_chunks_from_probs_rejects_spans_outside_document(spans):
+    with pytest.raises(ValueError, match="원문 범위"):
+        lc.chunks_from_probs(NARRATIVE, "D", "P", "learned_a0", spans, [0.5] * (len(spans) - 1), 0.5,
+                             count_tokens=char_count)
+
+
+def test_chunks_from_probs_accepts_single_sentence_at_document_edges():
+    text = "암로디핀 5mg을 1일 1회 복용한다."
+    chunks = lc.chunks_from_probs(text, "D", "P", "learned_a0", [(0, len(text))], [], 0.5,
+                                  count_tokens=char_count)
+    assert [(c["start"], c["end"]) for c in chunks] == [(0, len(text))]
+    assert chunks[0]["source_spans"] == [{"start": 0, "end": len(text)}]
+
+
 def test_chunks_from_probs_validates_inputs():
     spans = spans_of(NARRATIVE)
     with pytest.raises(ValueError):
