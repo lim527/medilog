@@ -137,7 +137,7 @@ def predict_probs(model, tokenizer, gaps: list[dict[str, Any]], max_length: int,
 
 def output_paths(paths: dict[str, Any], variant: str, limit: int | None) -> tuple[Path, Path]:
     """(모델 저장 폴더, 지표 파일) 경로. --limit 시험 학습은 trial/ 아래에 따로 저장해서 정식 모델·지표를 덮어쓰지 않는다."""
-    trial = ("trial",) if limit else ()
+    trial = ("trial",) if limit is not None else ()
     model_dir = PROJECT_ROOT.joinpath(paths["boundary_models_dir"], *trial, f"learned_{variant}")
     metrics_path = PROJECT_ROOT.joinpath(paths["results_dir"], "boundary", *trial, f"{variant}_metrics.json")
     return model_dir, metrics_path
@@ -151,12 +151,15 @@ def train(variant: str, limit: int | None = None, lr: float | None = None, batch
 
     if variant not in TRAIN_VARIANTS:
         raise ValueError(f"학습할 수 있는 버전: {TRAIN_VARIANTS} (A3는 A2 모델을 쓴다)")
+    for name, value in (("limit", limit), ("batch_size", batch_size), ("epochs", epochs)):
+        if value is not None and value < 1:
+            raise ValueError(f"{name}는 1 이상이어야 합니다: {value}")
     config = load_config()
     paths, bm = config["paths"], config["boundary_model"]
     seed = config["seed"]
     lr = float(lr if lr is not None else (bm["lr"][0] if isinstance(bm["lr"], list) else bm["lr"]))
-    batch_size = int(batch_size or (bm["batch_size"][0] if isinstance(bm["batch_size"], list) else bm["batch_size"]))
-    epochs = int(epochs or bm["epochs"])
+    batch_size = int(batch_size if batch_size is not None else (bm["batch_size"][0] if isinstance(bm["batch_size"], list) else bm["batch_size"]))
+    epochs = int(epochs if epochs is not None else bm["epochs"])
     threshold = float(bm["default_threshold"])
     device = device or _pick_device()
     spec = parse_variant(f"learned_{variant}")
@@ -172,7 +175,7 @@ def train(variant: str, limit: int | None = None, lr: float | None = None, batch
     data = {name: load_labeled_gaps(records, label_rows, set(splits[name]), spec.features,
                                     bm["context_sentences"], backend)
             for name in ("train", "val")}
-    if limit:
+    if limit is not None:
         # 빠른 시험용: 시드 고정으로 섞어서 앞 limit개 (형식이 고루 섞이게)
         for name in data:
             random.Random(seed).shuffle(data[name])
@@ -232,15 +235,27 @@ def train(variant: str, limit: int | None = None, lr: float | None = None, batch
     return metrics
 
 
-def main() -> None:
+def _positive_int(value: str) -> int:
+    """argparse용: 1 이상의 정수만 받는다 (0·음수는 오류)."""
+    n = int(value)
+    if n < 1:
+        raise argparse.ArgumentTypeError(f"1 이상의 정수여야 합니다: {value}")
+    return n
+
+
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="A안 경계 분류 모델 학습")
     parser.add_argument("--variant", choices=TRAIN_VARIANTS, default="a0")
-    parser.add_argument("--limit", type=int, default=None, help="train·val 각각 이 개수만 사용 (빠른 시험)")
+    parser.add_argument("--limit", type=_positive_int, default=None, help="train·val 각각 이 개수만 사용 (빠른 시험)")
     parser.add_argument("--lr", type=float, default=None, help="기본: boundary_model.lr 첫 후보")
-    parser.add_argument("--batch-size", type=int, default=None, help="기본: boundary_model.batch_size 첫 후보")
-    parser.add_argument("--epochs", type=int, default=None, help="기본: boundary_model.epochs")
+    parser.add_argument("--batch-size", type=_positive_int, default=None, help="기본: boundary_model.batch_size 첫 후보")
+    parser.add_argument("--epochs", type=_positive_int, default=None, help="기본: boundary_model.epochs")
     parser.add_argument("--device", default=None, help="기본: cuda → mps → cpu 자동 선택")
-    args = parser.parse_args()
+    return parser
+
+
+def main() -> None:
+    args = build_parser().parse_args()
     train(args.variant, args.limit, args.lr, args.batch_size, args.epochs, args.device)
 
 

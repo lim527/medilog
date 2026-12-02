@@ -4,7 +4,7 @@ import pytest
 
 from src.chunking.sentence_splitter import split_sentence_spans
 from src.models.boundary_inputs import parse_variant
-from src.models.train_boundary import PROJECT_ROOT, boundary_f1, load_labeled_gaps, output_paths, summarize_f1
+from src.models.train_boundary import PROJECT_ROOT, boundary_f1, build_parser, train, load_labeled_gaps, output_paths, summarize_f1
 
 TEXT = "진료일: 2024-01-01\n- 암로디핀 5mg, 1회/일\n- 메트포르민 500mg, 2회/일"
 RECORDS = [{"document_id": "P001-narrative", "patient_id": "P001", "format": "narrative", "text": TEXT}]
@@ -59,3 +59,28 @@ def test_limit_saves_to_trial_paths():
     assert trial_model == PROJECT_ROOT / "results/boundary_models/trial/learned_a0"
     assert trial_metrics == PROJECT_ROOT / "results/boundary/trial/a0_metrics.json"
     assert parse_variant("learned_a0").model_name == model_dir.name  # 정식 경로 = learned_chunker가 읽는 이름
+
+
+@pytest.mark.parametrize("argv", [["--limit", "0"], ["--limit", "-1"], ["--epochs", "0"], ["--batch-size", "0"]])
+def test_non_positive_args_rejected(argv):
+    with pytest.raises(SystemExit):
+        build_parser().parse_args(argv)
+
+
+def test_positive_and_missing_args():
+    args = build_parser().parse_args(["--limit", "5", "--epochs", "1", "--batch-size", "2"])
+    assert (args.limit, args.epochs, args.batch_size) == (5, 1, 2)
+    args = build_parser().parse_args([])
+    assert (args.limit, args.epochs, args.batch_size) == (None, None, None)  # 없으면 config 기본값
+
+
+@pytest.mark.parametrize("kwargs", [{"limit": 0}, {"epochs": 0}, {"batch_size": -1}])
+def test_train_rejects_non_positive(kwargs):
+    with pytest.raises(ValueError):
+        train("a0", **kwargs)  # 데이터·모델 로드 전에 거부 → 정식 산출물 안 건드림
+
+
+def test_limit_path_by_none_not_truthiness():
+    paths = {"boundary_models_dir": "results/boundary_models", "results_dir": "results"}
+    assert "trial" in output_paths(paths, "a0", 1)[0].parts
+    assert "trial" not in output_paths(paths, "a0", None)[0].parts
