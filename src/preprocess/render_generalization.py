@@ -113,6 +113,11 @@ for _kind, _ts in TEMPLATES.items():
     GEN_TEMPLATES[_kind] += [(tid, sents) for tid, sents, held_out in _ts if held_out]
 
 DOSE_ONLY_TAILS = ["횟수는 {cur_freq} 그대로.", "{cur_freq} 복용은 바꾸지 않았다."]  # 용량만 바뀐 경우 꼬리 문장
+# 복용 시점 필드({tm})가 없는 템플릿(held_out maintain_4, 용량 변경 템플릿 전부)은 마지막 문장 끝(마침표 앞)에 붙인다.
+# 처방에 복용 시점(예: "가슴 통증 시")이 있는데 문장에서 빠지지 않게 한다.
+# 따로 문장을 만들면 문장 수가 늘어 경계 평가 난이도가 바뀌므로 기존 문장 안에 넣는다
+TIMING_INLINE = " ({tm}복용)"
+TIMING_LIST_TAIL = ", {tm}복용"
 
 # 서술형 안의 목록형 줄 ("- " 뒤에 붙음)
 LIST_TEMPLATES = {
@@ -235,6 +240,8 @@ def _list_block(doc: _Doc, rng: random.Random, v: dict, rx_by_id: dict, drugs: d
     doc.sentence(start, vid, [], "header")
     for rx in v["prescriptions"]:
         tpl = LIST_TEMPLATES[rx["status"]]
+        if rx["timing"] and "tm" not in _names(tpl):
+            tpl += TIMING_LIST_TAIL
         f, freqs = _fields(rng, rx, rx_by_id.get(rx["previous_rx_id"]), drugs)
         names = _names(tpl)  # render_records._emit과 같은 prior_reference 기준
         flags = ["prior_reference"] if names & PRIOR_FIELDS and names <= PRIOR_FIELDS | NEUTRAL_FIELDS else []
@@ -271,6 +278,8 @@ def _sentence_block(doc: _Doc, rng: random.Random, v: dict, rx_by_id: dict, drug
         f, freqs = _fields(rng, rx, rx_by_id.get(rx["previous_rx_id"]), drugs)
         if "cur_freq" in f and not any("{cur_freq}" in s for s in sents):
             sents = sents + [rng.choice(DOSE_ONLY_TAILS)]
+        if rx["timing"] and not any("tm" in _names(s) for s in sents):
+            sents = sents[:-1] + [sents[-1][:-1] + TIMING_INLINE + sents[-1][-1]]
         used = _used_freqs(" ".join(sents).format(**f), *freqs)
         _emit(doc, [rx], vid, tid, sents, f, [], used)
 
@@ -338,6 +347,10 @@ def render_all(patients: list[dict], drugs: dict[str, dict], seed: int) -> list[
         rx_by_id = {rx["rx_id"]: rx for v in p["visits"] for rx in v["prescriptions"]}
         for r in (render_table(p, drugs, rx_by_id, rng), render_narrative(p, drugs, rx_by_id, rng)):
             r["document_id"] += DOC_SUFFIX
+            # _emit은 여러 문장 템플릿의 모든 문장 span에 같은 횟수 표현 목록을 붙인다.
+            # 일반화 gold에는 그 span 원문에 실제로 들어간 표현만 남긴다 (예: "용량 25mg." → [])
+            for s in r["spans"]:
+                s["freq_expr"] = _used_freqs(r["text"][s["start"]:s["end"]], *s["freq_expr"])
             records.append(r)
     return records
 
@@ -351,15 +364,13 @@ def _date_style(text: str) -> str:
 def summarize(records: list[dict]) -> str:
     lines = [f"문서 수: {len(records)} (" + ", ".join(
         f"{fmt} {sum(r['format'] == fmt for r in records)}" for fmt in ("table", "narrative")) + ")"]
-    first, freqs = {}, Counter()
+    first, rx_freqs = {}, {}
     for r in records:
-        seen = set()
         for s in r["spans"]:
             key = (r["document_id"], s["rx_id"])
             first[key] = min(first.get(key, (s["start"], s["template_id"])), (s["start"], s["template_id"]))
-            if key not in seen:  # 처방 하나당 한 번만 센다
-                seen.add(key)
-                freqs.update(dict.fromkeys(s["freq_expr"], 1))
+            rx_freqs.setdefault(key, set()).update(s["freq_expr"])  # 처방 하나당 한 번만 센다 (span마다 다를 수 있음)
+    freqs = Counter(e for es in rx_freqs.values() for e in es)
     tc = Counter(t for _, _, t in {(k[0], st, t) for k, (st, t) in first.items()})
     lines.append("template_id별 사용 횟수 (템플릿 적용 기준):")
     lines += [f"  - {t}: {tc[t]}" for t in sorted(tc)]
