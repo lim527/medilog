@@ -35,6 +35,8 @@ paths:
   patients: data/gold/patients.jsonl            # 가상 환자 정답 JSON
   records: data/synthetic/records.jsonl         # 렌더링된 문서 본문 (청킹·검색 입력, text만)
   record_spans: data/gold/record_spans.jsonl    # 문서별 정답 위치 (spans/date_spans/sentences, 평가·경계 라벨 전용)
+  generalization_records: data/synthetic/generalization_records.jsonl   # 일반화 검증용 문서 (test 30명, 새 표현, text만)
+  generalization_record_spans: data/gold/generalization_record_spans.jsonl  # 일반화 검증용 정답 위치 (평가 전용)
   boundary_models_dir: results/boundary_models  # A안 경계 모델 체크포인트 ({방법 이름}/, Git에 올리지 않음)
 
 # ===== 데이터 분할 =====

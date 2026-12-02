@@ -14,6 +14,8 @@ from collections import Counter
 from datetime import date
 from typing import Any
 
+from src.preprocess.normalize import normalize_date
+
 STATUSES = {"new", "maintain", "dose_change", "drug_switch", "stop"}
 THYROID_GROUPS = {"thyroid_hypo", "thyroid_hyper"}
 HARD_CASES = ["dose_change", "drug_switch", "stop", "stop_or_switch", "poly4", "confusable", "freq_only"]
@@ -195,20 +197,29 @@ def summarize(patients: list[dict[str, Any]], drugs: dict[str, dict]) -> str:
     return "\n".join(lines)
 
 
-STOP_WORDS = ("중단", "처방하지 않았다")  # 중단 처방의 근거 문장에 들어가야 하는 표현 (둘 중 하나)
+STOP_WORDS = ("중단", "처방하지 않았다")  # 중단 처방의 근거 문장에 들어가야 하는 표현 (기본값, 둘 중 하나)
+
+
+def _date_or_none(s: str) -> str | None:
+    """날짜 span 문자열을 normalize_date로 'YYYY-MM-DD'로 바꾼다 (해석 못 하면 None)."""
+    try:
+        return normalize_date(s)
+    except ValueError:
+        return None
 SENTENCE_KINDS = {"date", "diagnosis", "header", "prescription"}
 FLAGS = {"shared_attribute", "multi_rx_sentence", "prior_reference"}  # spans·sentences의 flags 값
 
 
-def validate_rendered(records: list[dict[str, Any]], patients: list[dict[str, Any]]) -> None:
-    """render_records.py가 만든 문서와 정답 위치(spans/date_spans/sentences)를 검사.
+def validate_rendered(records: list[dict[str, Any]], patients: list[dict[str, Any]],
+                      stop_words: tuple[str, ...] = STOP_WORDS) -> None:
+    """render_records.py·render_generalization.py가 만든 문서와 정답 위치(spans/date_spans/sentences)를 검사.
 
     하나라도 어기면 ValueError를 낸다. 검사 항목:
     - 치환되지 않은 템플릿 조각("{", "(을)를" 등)이 남아 있지 않음
     - 모든 span/문장이 문서 범위 안에 있고, 문장은 겹치지 않고 순서대로 놓임
     - 모든 처방이 문서마다 span을 하나 이상 가지며, 그중 하나에 약 이름이 들어 있음
-    - 중단(stop) 처방의 span에 "중단" 또는 "처방하지 않았다"가 들어 있음
-    - 방문마다 날짜 span이 하나이고 실제 날짜 문자열을 가리킴
+    - 중단(stop) 처방의 span에 stop_words 중 하나가 들어 있음 (기본: "중단" 또는 "처방하지 않았다")
+    - 방문마다 날짜 span이 하나이고, 그 문자열을 normalize_date로 바꾸면 정답 날짜와 같음 (표기 형식은 따지지 않음)
     - 모든 처방 span이 같은 rx_id를 가진 prescription 문장 안에 들어 있음
     """
     errors = []
@@ -233,16 +244,14 @@ def validate_rendered(records: list[dict[str, Any]], patients: list[dict[str, An
                        and t["start"] <= s["start"] and s["end"] <= t["end"] for t in sents):
                 err(f"{doc}: {s['rx_id']} span이 해당 처방 문장 안에 없음")
         for v in p["visits"]:
-            d = date.fromisoformat(v["date"])  # 렌더러와 독립적으로 기대 날짜 문자열을 만든다
-            want = v["date"] if r["format"] == "table" else f"{d.year}년 {d.month}월 {d.day}일"
             ds = [s for s in r["date_spans"] if s["visit_id"] == v["visit_id"]]
-            if len(ds) != 1 or text[ds[0]["start"]:ds[0]["end"]] != want:
+            if len(ds) != 1 or _date_or_none(text[ds[0]["start"]:ds[0]["end"]]) != v["date"]:
                 err(f"{doc}: {v['visit_id']} 날짜 span 오류")
             for rx in v["prescriptions"]:
                 slices = [text[s["start"]:s["end"]] for s in r["spans"] if s["rx_id"] == rx["rx_id"]]
                 if not any(rx["drug"] in t for t in slices):
                     err(f"{doc}: {rx['rx_id']}({rx['drug']}) span이 없거나 약 이름이 없음")
-                if rx["status"] == "stop" and not any(w in t for t in slices for w in STOP_WORDS):
-                    err(f"{doc}: {rx['rx_id']} 중단 표현(중단/처방하지 않았다)이 없음")
+                if rx["status"] == "stop" and not any(w in t for t in slices for w in stop_words):
+                    err(f"{doc}: {rx['rx_id']} 중단 표현({'/'.join(stop_words)})이 없음")
     if errors:
         raise ValueError("문서 검사 실패:\n" + "\n".join(errors))
