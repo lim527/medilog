@@ -1,0 +1,306 @@
+{
+  "variant": "a0",
+  "model_name": "learned_a0",
+  "model_dir": "results\\boundary_models\\learned_a0",
+  "backbone": "klue/roberta-base",
+  "seed": 42,
+  "device": "cpu",
+  "lr": 2e-05,
+  "batch_size": 8,
+  "epochs": 5,
+  "max_length": 256,
+  "context_sentences": 2,
+  "threshold": 0.5,
+  "limit": null,
+  "n_train": 13891,
+  "n_val": 2712,
+  "selection": "val narrative boundary F1 (all)",
+  "best_epoch": 1,
+  "best_val": {
+    "narrative": {
+      "all": {
+        "n": 1365,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0
+      },
+      "excluding_non_rx": {
+        "n": 955,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0
+      }
+    },
+    "table": {
+      "all": {
+        "n": 1347,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0
+      },
+      "excluding_non_rx": {
+        "n": 732,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0
+      }
+    },
+    "all": {
+      "all": {
+        "n": 2712,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0
+      },
+      "excluding_non_rx": {
+        "n": 1687,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0
+      }
+    }
+  },
+  "history": [
+    {
+      "epoch": 1,
+      "train_loss": 0.018925026657622294,
+      "val": {
+        "narrative": {
+          "all": {
+            "n": 1365,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1": 1.0
+          },
+          "excluding_non_rx": {
+            "n": 955,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1": 1.0
+          }
+        },
+        "table": {
+          "all": {
+            "n": 1347,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1": 1.0
+          },
+          "excluding_non_rx": {
+            "n": 732,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1": 1.0
+          }
+        },
+        "all": {
+          "all": {
+            "n": 2712,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1": 1.0
+          },
+          "excluding_non_rx": {
+            "n": 1687,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1": 1.0
+          }
+        }
+      }
+    },
+    {
+      "epoch": 2,
+      "train_loss": 0.0036407984012241782,
+      "val": {
+        "narrative": {
+          "all": {
+            "n": 1365,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1": 1.0
+          },
+          "excluding_non_rx": {
+            "n": 955,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1": 1.0
+          }
+        },
+        "table": {
+          "all": {
+            "n": 1347,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1": 1.0
+          },
+          "excluding_non_rx": {
+            "n": 732,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1": 1.0
+          }
+        },
+        "all": {
+          "all": {
+            "n": 2712,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1": 1.0
+          },
+          "excluding_non_rx": {
+            "n": 1687,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1": 1.0
+          }
+        }
+      }
+    },
+    {
+      "epoch": 3,
+      "train_loss": 5.093004271066119e-05,
+      "val": {
+        "narrative": {
+          "all": {
+            "n": 1365,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1": 1.0
+          },
+          "excluding_non_rx": {
+            "n": 955,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1": 1.0
+          }
+        },
+        "table": {
+          "all": {
+            "n": 1347,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1": 1.0
+          },
+          "excluding_non_rx": {
+            "n": 732,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1": 1.0
+          }
+        },
+        "all": {
+          "all": {
+            "n": 2712,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1": 1.0
+          },
+          "excluding_non_rx": {
+            "n": 1687,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1": 1.0
+          }
+        }
+      }
+    },
+    {
+      "epoch": 4,
+      "train_loss": 1.677187195729389e-05,
+      "val": {
+        "narrative": {
+          "all": {
+            "n": 1365,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1": 1.0
+          },
+          "excluding_non_rx": {
+            "n": 955,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1": 1.0
+          }
+        },
+        "table": {
+          "all": {
+            "n": 1347,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1": 1.0
+          },
+          "excluding_non_rx": {
+            "n": 732,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1": 1.0
+          }
+        },
+        "all": {
+          "all": {
+            "n": 2712,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1": 1.0
+          },
+          "excluding_non_rx": {
+            "n": 1687,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1": 1.0
+          }
+        }
+      }
+    },
+    {
+      "epoch": 5,
+      "train_loss": 6.540084826846719e-06,
+      "val": {
+        "narrative": {
+          "all": {
+            "n": 1365,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1": 1.0
+          },
+          "excluding_non_rx": {
+            "n": 955,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1": 1.0
+          }
+        },
+        "table": {
+          "all": {
+            "n": 1347,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1": 1.0
+          },
+          "excluding_non_rx": {
+            "n": 732,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1": 1.0
+          }
+        },
+        "all": {
+          "all": {
+            "n": 2712,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1": 1.0
+          },
+          "excluding_non_rx": {
+            "n": 1687,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1": 1.0
+          }
+        }
+      }
+    }
+  ],
+  "seconds": 10676.1
+}
