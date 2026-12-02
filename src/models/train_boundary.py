@@ -21,6 +21,8 @@ src/chunking/learned_chunker.py가 바로 불러 쓰는 경로에 저장한다.
 
 모델 선택: val 서술형 Boundary F1(전체)이 가장 높은 epoch (같으면 앞 epoch)
 지표 파일: {paths.results_dir}/boundary/{variant}_metrics.json (epoch별 val F1, 형식별 전체·머리말 제외)
+--limit 시험 학습: 모델은 {paths.boundary_models_dir}/trial/learned_{variant}/,
+    지표는 {paths.results_dir}/boundary/trial/{variant}_metrics.json 에 저장한다 (정식 결과 덮어쓰기 방지, Git 무시)
 
 실행 (저장소 최상위 폴더에서, 먼저 python -m src.preprocess.make_boundary_labels):
     python -m src.models.train_boundary --variant a0 --limit 200 --epochs 1   # CPU 빠른 시험
@@ -133,6 +135,14 @@ def predict_probs(model, tokenizer, gaps: list[dict[str, Any]], max_length: int,
     return probs
 
 
+def output_paths(paths: dict[str, Any], variant: str, limit: int | None) -> tuple[Path, Path]:
+    """(모델 저장 폴더, 지표 파일) 경로. --limit 시험 학습은 trial/ 아래에 따로 저장해서 정식 모델·지표를 덮어쓰지 않는다."""
+    trial = ("trial",) if limit else ()
+    model_dir = PROJECT_ROOT.joinpath(paths["boundary_models_dir"], *trial, f"learned_{variant}")
+    metrics_path = PROJECT_ROOT.joinpath(paths["results_dir"], "boundary", *trial, f"{variant}_metrics.json")
+    return model_dir, metrics_path
+
+
 def train(variant: str, limit: int | None = None, lr: float | None = None, batch_size: int | None = None,
           epochs: int | None = None, device: str | None = None) -> dict[str, Any]:
     """경계 모델을 학습해서 learned_chunker 경로에 저장하고 지표 dict를 돌려준다 (지표 파일도 저장)."""
@@ -172,7 +182,7 @@ def train(variant: str, limit: int | None = None, lr: float | None = None, batch
     tokenizer = AutoTokenizer.from_pretrained(bm["backbone"])
     model = AutoModelForSequenceClassification.from_pretrained(bm["backbone"], num_labels=2).to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=lr)
-    out_dir = PROJECT_ROOT / paths["boundary_models_dir"] / spec.model_name
+    out_dir, metrics_path = output_paths(paths, variant, limit)
 
     print(f"{spec.model_name}: device={device}, train {len(data['train'])}개, val {len(data['val'])}개, "
           f"lr={lr}, batch={batch_size}, epochs={epochs}, max_length={bm['max_length']}")
@@ -216,7 +226,6 @@ def train(variant: str, limit: int | None = None, lr: float | None = None, batch
         "best_val": history[best_epoch - 1]["val"] if best_epoch else None,
         "history": history, "seconds": round(time.perf_counter() - t0, 1),
     }
-    metrics_path = PROJECT_ROOT / paths["results_dir"] / "boundary" / f"{variant}_metrics.json"
     metrics_path.parent.mkdir(parents=True, exist_ok=True)
     metrics_path.write_text(json.dumps(metrics, ensure_ascii=False, indent=2), encoding="utf-8")
     print(f"저장: {out_dir} (epoch {best_epoch}), 지표: {metrics_path}")

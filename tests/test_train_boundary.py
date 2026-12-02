@@ -4,7 +4,7 @@ import pytest
 
 from src.chunking.sentence_splitter import split_sentence_spans
 from src.models.boundary_inputs import parse_variant
-from src.models.train_boundary import boundary_f1, load_labeled_gaps, summarize_f1
+from src.models.train_boundary import PROJECT_ROOT, boundary_f1, load_labeled_gaps, output_paths, summarize_f1
 
 TEXT = "진료일: 2024-01-01\n- 암로디핀 5mg, 1회/일\n- 메트포르민 500mg, 2회/일"
 RECORDS = [{"document_id": "P001-narrative", "patient_id": "P001", "format": "narrative", "text": TEXT}]
@@ -48,3 +48,14 @@ def test_f1_and_non_rx_exclusion():
     assert out["narrative"]["all"]["f1"] == pytest.approx(0.6667)
     assert out["narrative"]["excluding_non_rx"]["f1"] == 1.0
     assert out["table"]["all"]["n"] == 0
+
+
+def test_limit_saves_to_trial_paths():
+    paths = {"boundary_models_dir": "results/boundary_models", "results_dir": "results"}
+    model_dir, metrics_path = output_paths(paths, "a0", None)
+    assert model_dir == PROJECT_ROOT / "results/boundary_models/learned_a0"
+    assert metrics_path == PROJECT_ROOT / "results/boundary/a0_metrics.json"
+    trial_model, trial_metrics = output_paths(paths, "a0", 200)
+    assert trial_model == PROJECT_ROOT / "results/boundary_models/trial/learned_a0"
+    assert trial_metrics == PROJECT_ROOT / "results/boundary/trial/a0_metrics.json"
+    assert parse_variant("learned_a0").model_name == model_dir.name  # 정식 경로 = learned_chunker가 읽는 이름
