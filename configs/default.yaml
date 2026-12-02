@@ -31,6 +31,7 @@ paths:
   questions: data/evaluation/questions.jsonl     # 평가 질문 (generate_questions.py 출력)
   results_dir: results               # 실험 결과 (리포트, 표, 그림 등)
   experiment_results_dir: results/retrieval-200  # 200명 확장 실험 전용 결과 경로
+  generalization_results_dir: results/generalization  # 일반화 평가 결과 (metrics.json만 Git 추적)
   drug_list: configs/drug_list.csv   # 가상 환자 생성에 쓰는 약물 목록 (30종)
   patients: data/gold/patients.jsonl            # 가상 환자 정답 JSON
   records: data/synthetic/records.jsonl         # 렌더링된 문서 본문 (청킹·검색 입력, text만)

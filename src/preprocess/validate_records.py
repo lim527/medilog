@@ -4,7 +4,7 @@
 - validate_patients(): 정답 JSON(docs/schemas.md 1장)이 생성 규칙과 제약을 지키는지 검사.
   generate_patients.py가 생성 직후 자동으로 호출하며, 하나라도 어기면 ValueError를 낸다.
 - hard_cases(): 환자 한 명이 어떤 "어려운 사례"에 해당하는지 계산 (생성기와 요약에서 공통 사용).
-- validate_rendered(): render_records.py가 만든 문서와 정답 위치(spans/date_spans/sentences)를 검사.
+- validate_rendered(): render_records.py·render_generalization.py가 만든 문서와 정답 위치(spans/date_spans/sentences)를 검사.
 """
 
 from __future__ import annotations
@@ -198,20 +198,26 @@ def summarize(patients: list[dict[str, Any]], drugs: dict[str, dict]) -> str:
 
 
 STOP_WORDS = ("중단", "처방하지 않았다")  # 중단 처방의 근거 문장에 들어가야 하는 표현 (기본값, 둘 중 하나)
-
-
-def _date_or_none(s: str) -> str | None:
-    """날짜 span 문자열을 normalize_date로 'YYYY-MM-DD'로 바꾼다 (해석 못 하면 None)."""
-    try:
-        return normalize_date(s)
-    except ValueError:
-        return None
 SENTENCE_KINDS = {"date", "diagnosis", "header", "prescription"}
 FLAGS = {"shared_attribute", "multi_rx_sentence", "prior_reference"}  # spans·sentences의 flags 값
 
 
+def date_or_none(s: str) -> str | None:
+    """날짜 span 문자열을 normalize_date로 'YYYY-MM-DD'로 바꾼다 (해석 못 하면 None). 일반화 생성·평가 검사가 같이 쓴다."""
+    try:
+        return normalize_date(s)
+    except ValueError:
+        return None
+
+
+def _expected_date(iso: str, fmt: str) -> str:
+    """render_records.py가 쓰는 날짜 형식 (표형 ISO, 서술형 "2024년 1월 5일"). 렌더러와 독립적으로 만든다."""
+    d = date.fromisoformat(iso)
+    return iso if fmt == "table" else f"{d.year}년 {d.month}월 {d.day}일"
+
+
 def validate_rendered(records: list[dict[str, Any]], patients: list[dict[str, Any]],
-                      stop_words: tuple[str, ...] = STOP_WORDS) -> None:
+                      stop_words: tuple[str, ...] = STOP_WORDS, exact_dates: bool = True) -> None:
     """render_records.py·render_generalization.py가 만든 문서와 정답 위치(spans/date_spans/sentences)를 검사.
 
     하나라도 어기면 ValueError를 낸다. 검사 항목:
@@ -219,7 +225,9 @@ def validate_rendered(records: list[dict[str, Any]], patients: list[dict[str, An
     - 모든 span/문장이 문서 범위 안에 있고, 문장은 겹치지 않고 순서대로 놓임
     - 모든 처방이 문서마다 span을 하나 이상 가지며, 그중 하나에 약 이름이 들어 있음
     - 중단(stop) 처방의 span에 stop_words 중 하나가 들어 있음 (기본: "중단" 또는 "처방하지 않았다")
-    - 방문마다 날짜 span이 하나이고, 그 문자열을 normalize_date로 바꾸면 정답 날짜와 같음 (표기 형식은 따지지 않음)
+    - 방문마다 날짜 span이 하나이고 정답 날짜를 가리킴. exact_dates=True(기본, render_records.py)면 정해진 형식
+      (표형 ISO, 서술형 "2024년 1월 5일")과 정확히 같아야 하고, False(render_generalization.py)면 normalize_date로
+      바꾼 값만 비교한다 (표기 형식은 따지지 않음)
     - 모든 처방 span이 같은 rx_id를 가진 prescription 문장 안에 들어 있음
     """
     errors = []
@@ -245,7 +253,10 @@ def validate_rendered(records: list[dict[str, Any]], patients: list[dict[str, An
                 err(f"{doc}: {s['rx_id']} span이 해당 처방 문장 안에 없음")
         for v in p["visits"]:
             ds = [s for s in r["date_spans"] if s["visit_id"] == v["visit_id"]]
-            if len(ds) != 1 or _date_or_none(text[ds[0]["start"]:ds[0]["end"]]) != v["date"]:
+            got = text[ds[0]["start"]:ds[0]["end"]] if len(ds) == 1 else None
+            ok = (got == _expected_date(v["date"], r["format"]) if exact_dates
+                  else got is not None and date_or_none(got) == v["date"])
+            if not ok:
                 err(f"{doc}: {v['visit_id']} 날짜 span 오류")
             for rx in v["prescriptions"]:
                 slices = [text[s["start"]:s["end"]] for s in r["spans"] if s["rx_id"] == rx["rx_id"]]

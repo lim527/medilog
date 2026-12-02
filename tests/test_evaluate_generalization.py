@@ -42,7 +42,7 @@ def _whole_doc_chunks(method, records, config):
 def mock(tmp_path, monkeypatch):
     """임시 폴더에 test 환자 2명 분량의 입력을 만들고, 파일 내용을 고칠 수 있는 dict를 돌려준다."""
     ids = load_splits(str(ROOT / CONFIG["paths"]["splits_dir"]))["test"][:2]
-    paths = {k: f"in/{k}.jsonl" for k in FILES} | {"splits_dir": "in/splits", "results_dir": "out"}
+    paths = {k: f"in/{k}.jsonl" for k in FILES} | {"splits_dir": "in/splits", "generalization_results_dir": "out"}
     data = {k: [r for r in _read(ROOT / CONFIG["paths"][k]) if r["patient_id"] in ids] for k in FILES}
     (tmp_path / "in/splits").mkdir(parents=True)
     (tmp_path / "in/splits/patient_split.json").write_text(
@@ -56,7 +56,7 @@ def mock(tmp_path, monkeypatch):
             _write(tmp_path / paths[k], data[k])
         eg.main()
 
-    return {"ids": ids, "data": data, "run": run, "metrics": tmp_path / "out/generalization/metrics.json"}
+    return {"ids": ids, "data": data, "run": run, "metrics": tmp_path / "out/metrics.json"}
 
 
 def test_valid_input_passes(mock):
@@ -80,6 +80,13 @@ def _shift_gold_offset(m):
     span["end"] += 2
 
 
+def _drop_rx_spans(m):
+    # 처방 하나의 span을 모두 뺀 gold (보존율 분모가 줄어드는 경우)
+    doc = m["data"]["generalization_record_spans"][0]
+    rid = doc["spans"][0]["rx_id"]
+    doc["spans"] = [s for s in doc["spans"] if s["rx_id"] != rid]
+
+
 def _empty_chunks(m, monkeypatch):
     monkeypatch.setattr(eg, "_chunk", lambda method, records, config: [])
 
@@ -94,6 +101,7 @@ def _skip_sentences(m, monkeypatch):
     (_drop_patient, "환자 문서 없음"),
     (_drop_document, "문서 구성"),
     (_shift_gold_offset, "원문과 안 맞음|약 이름"),
+    (_drop_rx_spans, "span이 없거나"),
     (_empty_chunks, "청커 출력이 비어 있음"),
     (_skip_sentences, "어떤 청크에도 없음"),
 ])

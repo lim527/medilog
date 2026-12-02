@@ -8,14 +8,15 @@
 저장 전 입력 검증 (하나라도 틀리면 ValueError, 결과 파일을 하나도 쓰지 않음):
     - 환자·문서 구성: split의 test 환자가 전부 있고 환자마다 서술형·표형 문서가 하나씩 (두 세트 모두)
     - 원문과 gold 대응: 문서마다 gold가 있고, span·date_spans·sentences 오프셋이 원문 범위 안이며 앞뒤 공백 없이
-      원문과 맞는지. 처방 span 원문에 그 처방의 약 이름이, 날짜 span에 그 방문 날짜(normalize_date)가 있는지
-      (gold 처방 이력 data/gold/patients.jsonl은 이 확인에만 읽는다)
+      원문과 맞는지. 환자의 모든 처방에 span이 있고 그 원문에 약 이름이 있는지, 모든 방문에 날짜 span이 정확히
+      하나 있고 그 방문 날짜(normalize_date)를 가리키는지, 환자에 없는 처방의 span이 없는지
+      (gold 처방 이력 data/gold/patients.jsonl은 이 확인에만 읽는다. 빠진 처방이 있으면 보존율 분모가 줄어든다)
     - 청커 출력: 빈 목록이 아니고, 평가하는 모든 문장 시작점이 어떤 청크 안에 있는지
 
-출력 (paths.results_dir/generalization/, Git 무시):
-    metrics.json             세트·방법별 지표
-    ambiguous_pairs.jsonl    ambiguous 경계마다 R0·A0가 나눴는지
-    a0_errors.jsonl          A0가 틀린 경계 (ambiguous 제외) + 앞뒤 문장
+출력 (paths.generalization_results_dir):
+    metrics.json             세트·방법별 지표 (Git 추적, docs/project_context.md 표의 근거)
+    ambiguous_pairs.jsonl    ambiguous 경계마다 R0·A0가 나눴는지 (Git 무시)
+    a0_errors.jsonl          A0가 틀린 경계 (ambiguous 제외) + 앞뒤 문장 (Git 무시)
 
 실행 (저장소 최상위 폴더에서, 먼저 python -m src.preprocess.render_generalization):
     python -m src.evaluation.evaluate_generalization
@@ -32,8 +33,8 @@ from typing import Any
 from src.chunking import learned_chunker, simple_rule_chunker
 from src.evaluation.evaluate_chunk_boundaries import _chunk_index, boundary_scores, rx_scores
 from src.preprocess.make_boundary_labels import LABEL_AMBIGUOUS, LABEL_BOUNDARY, build_all_samples
-from src.preprocess.normalize import normalize_date
 from src.preprocess.split_dataset import load_splits
+from src.preprocess.validate_records import date_or_none
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 METHODS = ("simple_rule", "learned_a0")
@@ -57,13 +58,6 @@ def _is_split(sample: dict[str, Any], chunks: list[dict[str, Any]]) -> bool:
     return _chunk_index(chunks, sample["span_1"][0]) != _chunk_index(chunks, sample["span_2"][0])
 
 
-def _date_or_none(text: str) -> str | None:
-    try:
-        return normalize_date(text)
-    except ValueError:
-        return None
-
-
 def validate_inputs(records: list[dict[str, Any]], record_spans: list[dict[str, Any]], test_ids: set[str],
                     patients: list[dict[str, Any]]) -> list[str]:
     """환자·문서 구성과 원문-gold 대응 검사. 틀린 내용 목록을 돌려준다 (빈 목록 = 통과)."""
@@ -77,8 +71,7 @@ def validate_inputs(records: list[dict[str, Any]], record_spans: list[dict[str, 
         elif sorted(formats[pid]) != sorted(FORMATS):
             errors.append(f"{pid}: 문서 구성 {sorted(formats[pid])} (서술형·표형 하나씩이어야 함)")
 
-    rx_drug = {rx["rx_id"]: rx["drug"] for p in patients for v in p["visits"] for rx in v["prescriptions"]}
-    visit_date = {v["visit_id"]: v["date"] for p in patients for v in p["visits"]}
+    visits = {p["patient_id"]: p["visits"] for p in patients}
     gold = {d["document_id"]: d for d in record_spans}
     for r in records:
         did, text = r["document_id"], r["text"]
@@ -93,13 +86,22 @@ def validate_inputs(records: list[dict[str, Any]], record_spans: list[dict[str, 
                 piece = text[x["start"]:x["end"]]
                 if not (0 <= x["start"] < x["end"] <= len(text)) or piece != piece.strip():
                     errors.append(f"{did}: {key} 오프셋 ({x['start']}, {x['end']})이 원문과 안 맞음")
-        bodies: dict[str, str] = defaultdict(str)
+        rx_text: dict[str, list[str]] = defaultdict(list)
         for x in d["spans"]:
-            bodies[x["rx_id"]] += text[x["start"]:x["end"]] + "\n"
-        errors += [f"{did}: {rid} span 원문에 약 이름 {rx_drug.get(rid)!r} 없음"
-                   for rid, body in bodies.items() if rx_drug.get(rid) is None or rx_drug[rid] not in body]
-        errors += [f"{did}: {x['visit_id']} 날짜 span이 방문 날짜와 다름"
-                   for x in d["date_spans"] if _date_or_none(text[x["start"]:x["end"]]) != visit_date.get(x["visit_id"])]
+            rx_text[x["rx_id"]].append(text[x["start"]:x["end"]])
+        date_text: dict[str, list[str]] = defaultdict(list)
+        for x in d["date_spans"]:
+            date_text[x["visit_id"]].append(text[x["start"]:x["end"]])
+        known = set()
+        for v in visits.get(r["patient_id"], []):
+            got = date_text[v["visit_id"]]
+            if len(got) != 1 or date_or_none(got[0]) != v["date"]:
+                errors.append(f"{did}: {v['visit_id']} 날짜 span이 없거나 여러 개이거나 방문 날짜와 다름")
+            for rx in v["prescriptions"]:
+                known.add(rx["rx_id"])
+                if not any(rx["drug"] in t for t in rx_text[rx["rx_id"]]):
+                    errors.append(f"{did}: {rx['rx_id']} span이 없거나 원문에 약 이름 {rx['drug']!r} 없음")
+        errors += [f"{did}: {rid} 환자에 없는 처방의 span" for rid in sorted(set(rx_text) - known)]
     return errors
 
 
@@ -176,7 +178,7 @@ def main() -> None:
                                        "rule": s["rule"], "gold": s["label"], "pred_split": split,
                                        "sentence_1": s["sentence_1"], "sentence_2": s["sentence_2"]})
 
-    out_dir = PROJECT_ROOT / paths["results_dir"] / "generalization"
+    out_dir = PROJECT_ROOT / paths["generalization_results_dir"]
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "metrics.json").write_text(json.dumps(metrics, ensure_ascii=False, indent=2), encoding="utf-8")
     for name, rows in (("ambiguous_pairs.jsonl", ambiguous_rows), ("a0_errors.jsonl", error_rows)):

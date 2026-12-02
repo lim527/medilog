@@ -279,6 +279,7 @@ def _sentence_block(doc: _Doc, rng: random.Random, v: dict, rx_by_id: dict, drug
         if "cur_freq" in f and not any("{cur_freq}" in s for s in sents):
             sents = sents + [rng.choice(DOSE_ONLY_TAILS)]
         if rx["timing"] and not any("tm" in _names(s) for s in sents):
+            assert sents[-1].endswith("."), f"{tid}: 마지막 문장이 마침표로 끝나야 복용 시점을 넣을 수 있음"
             sents = sents[:-1] + [sents[-1][:-1] + TIMING_INLINE + sents[-1][-1]]
         used = _used_freqs(" ".join(sents).format(**f), *freqs)
         _emit(doc, [rx], vid, tid, sents, f, [], used)
@@ -406,7 +407,7 @@ def main() -> None:
         patients = [p for p in map(json.loads, filter(str.strip, f)) if p["patient_id"] in test_ids]
 
     records = render_all(patients, drugs, cfg["seed"])
-    validate_rendered(records, patients, stop_words=STOP_WORDS)  # 날짜 span은 normalize_date로 정답 날짜와 비교
+    validate_rendered(records, patients, stop_words=STOP_WORDS, exact_dates=False)  # 날짜는 normalize_date로 비교
 
     write_jsonl(ROOT / paths["generalization_records"], ({k: r[k] for k in TEXT_KEYS} for r in records))
     write_jsonl(ROOT / paths["generalization_record_spans"], ({k: r[k] for k in SPAN_KEYS} for r in records))
