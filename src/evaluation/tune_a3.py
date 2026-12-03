@@ -105,9 +105,14 @@ def load_or_compute_probs(records: list[dict[str, Any]], config: dict[str, Any],
         raise FileNotFoundError(f"A3 기반 모델 체크포인트가 없습니다: {ckpt}")
     key = _cache_key(records, config, _checkpoint_hash(ckpt))
     if cache_path.exists():
-        cached = json.loads(cache_path.read_text(encoding="utf-8"))
-        if cached.get("key") == key:
-            errors = validate_probs(records, cached.get("docs", {}), config)
+        # 잘린 JSON·구조가 다른 파일도 오류로 멈추지 않고 유효하지 않은 캐시로 보고 다시 계산한다 (#19 2차 리뷰)
+        try:
+            cached = json.loads(cache_path.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, UnicodeDecodeError) as e:
+            cached = None
+            print(f"경계 확률 캐시를 읽을 수 없어 다시 계산합니다: {e}")
+        if isinstance(cached, dict) and cached.get("key") == key:
+            errors = validate_probs(records, cached.get("docs"), config)
             if not errors:
                 print(f"경계 확률 캐시 재사용: {cache_path}")
                 return cached["docs"]
@@ -149,17 +154,28 @@ def validate_val_documents(records: list[dict[str, Any]], record_spans: list[dic
     if rec_ids != gold_ids:
         errors.append(f"본문과 gold 문서 집합이 다름: 본문에만 {sorted(rec_ids - gold_ids)[:5]}, "
                       f"gold에만 {sorted(gold_ids - rec_ids)[:5]}")
+    # 같은 문서 ID의 환자·형식도 같아야 한다. 형식이 다르면 지표가 다른 형식 쪽으로 집계된다 (#19 2차 리뷰)
+    gold_meta = {d["document_id"]: (d.get("patient_id"), d.get("format")) for d in record_spans}
+    for r in records:
+        doc = r["document_id"]
+        if doc in gold_meta and gold_meta[doc] != (r["patient_id"], r["format"]):
+            errors.append(f"{doc}: 본문과 gold의 (patient_id, format)이 다름 "
+                          f"본문 {(r['patient_id'], r['format'])}, gold {gold_meta[doc]}")
     return errors
 
 
 def validate_probs(records: list[dict[str, Any]], probs_by_doc: dict[str, Any], config: dict[str, Any]) -> list[str]:
     """경계 확률(캐시 포함) 검사 (#19 리뷰). 틀린 내용 목록을 돌려준다 (빈 목록 = 통과).
 
-    - 문장 위치가 원문을 공통 문장 분리로 다시 나눈 결과와 같은지 (범위 밖·빈 목록도 여기서 걸린다)
+    - 캐시 전체·문서별 항목이 객체(dict)인지
+    - 문장 위치가 정수 [시작, 끝] 목록이고, 원문을 공통 문장 분리로 다시 나눈 결과와 같은지
+      (범위 밖·빈 목록도 여기서 걸린다. 0.0 == 0이라 비교 전에 정수인지 먼저 본다)
     - 확률 개수 = 문장 수 - 1
     - 확률이 유한한 숫자이고 0~1 범위인지
     """
     backend = config["chunking"]["sentence_splitter"]
+    if not isinstance(probs_by_doc, dict):
+        return [f"경계 확률이 문서별 객체가 아님 ({type(probs_by_doc).__name__})"]
     errors = []
     for r in records:
         doc = r["document_id"]
@@ -167,8 +183,14 @@ def validate_probs(records: list[dict[str, Any]], probs_by_doc: dict[str, Any], 
         if not isinstance(d, dict):
             errors.append(f"{doc}: 경계 확률 없음")
             continue
+        spans = d.get("spans")
+        if not isinstance(spans, list) or not all(
+                isinstance(x, list) and len(x) == 2
+                and all(isinstance(v, int) and not isinstance(v, bool) for v in x) for x in spans):
+            errors.append(f"{doc}: 문장 위치가 정수 [시작, 끝] 목록이 아님")
+            continue
         expected = [list(x) for x in split_sentence_spans(r["text"], backend=backend)]
-        if d.get("spans") != expected:
+        if spans != expected:
             errors.append(f"{doc}: 문장 위치가 원문 문장 분리 결과와 다름")
             continue
         probs = d.get("probs")

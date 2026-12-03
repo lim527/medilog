@@ -190,6 +190,16 @@ def test_val_documents_text_and_gold_mismatch():
     assert any("본문과 gold 문서 집합이 다름" in e for e in errors)
 
 
+@pytest.mark.parametrize("field, value", [("format", "narrative"), ("patient_id", "P001")])
+def test_val_documents_metadata_mismatch(field, value):
+    # #19 2차 리뷰 재현: gold의 P002-table format만 narrative로 바꿔도 예전에는 통과했다
+    records, spans = _docs()
+    gold = next(d for d in spans if d["document_id"] == "P002-table")
+    gold[field] = value
+    errors = tune_a3.validate_val_documents(records, spans, {"P001", "P002"})
+    assert any(e.startswith("P002-table") and "(patient_id, format)" in e for e in errors)
+
+
 # ---------------------------------------------------------------------------
 # 경계 확률 캐시 검증 (#19 리뷰)
 # ---------------------------------------------------------------------------
@@ -218,6 +228,7 @@ def _cache_setup(tmp_path, monkeypatch, fake_probs=None):
     lambda d: d.update(spans=[], probs=[]),                # 비어 있지 않은 문서에 빈 spans·probs
     lambda d: d["probs"].pop(),                            # 확률 개수 부족
     lambda d: d["spans"].__setitem__(0, [-1, 5]),          # 원문 범위 밖 문장 위치
+    lambda d: d.update(spans=[[float(a), float(b)] for a, b in d["spans"]]),  # 실수 좌표 (#19 2차 리뷰)
 ])
 def test_corrupted_cache_is_recomputed(tmp_path, monkeypatch, corrupt):
     config, records, calls, cache = _cache_setup(tmp_path, monkeypatch)
@@ -232,6 +243,24 @@ def test_corrupted_cache_is_recomputed(tmp_path, monkeypatch, corrupt):
     assert calls == [3, 3]                                  # 재사용하지 않고 다시 계산
     assert fixed[DOC]["probs"] == [0.5, 0.5, 0.5]
     assert tune_a3.validate_probs(records, fixed, config) == []
+
+
+@pytest.mark.parametrize("make_bad", [
+    lambda data: json.dumps(data)[:-20],                       # 잘린 JSON
+    lambda data: json.dumps([data]),                           # 최상위가 리스트
+    lambda data: json.dumps({**data, "docs": None}),           # docs: null
+    lambda data: json.dumps({**data, "docs": {DOC: None}}),    # 문서 항목이 null
+])
+def test_unreadable_cache_file_is_recomputed(tmp_path, monkeypatch, make_bad):
+    # #19 2차 리뷰: 파싱·구조 오류도 멈추지 않고 유효하지 않은 캐시로 보고 다시 계산한다
+    config, records, calls, cache = _cache_setup(tmp_path, monkeypatch)
+    tune_a3.load_or_compute_probs(records, config, cache)
+    cache.write_text(make_bad(json.loads(cache.read_text(encoding="utf-8"))), encoding="utf-8")
+
+    fixed = tune_a3.load_or_compute_probs(records, config, cache)
+    assert calls == [3, 3]
+    assert tune_a3.validate_probs(records, fixed, config) == []
+    assert json.loads(cache.read_text(encoding="utf-8"))["docs"] == fixed   # 올바른 캐시로 다시 저장
 
 
 def test_invalid_model_output_raises(tmp_path, monkeypatch):
