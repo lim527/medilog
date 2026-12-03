@@ -14,6 +14,9 @@
        - source_spans = [날짜 문장 구간, 처방 구간] (검색 평가는 source_spans로 근거 포함 여부를 판단한다)
        - 문서 앞에 날짜 문장이 아직 없으면 붙이지 않는다 (R0 청크와 같음)
     3. 머리말 청크(날짜·진단)는 R0처럼 따로 둔다 → 모든 문장이 자기 청크 하나를 가진다
+    4. 날짜 문장이 아닌 문장에 날짜 표현이 있으면(문장 중간의 날짜), 그 묶음부터 다음 날짜 문장까지는
+       날짜를 붙이지 않는다. 새 방문일 수 있는데 R0는 이를 방문 시작으로 못 알아보므로,
+       이전 방문 날짜를 붙이면 R0에 없던 잘못된 관계가 생기기 때문이다 (#20 리뷰)
 
 start / end:
     처방 청크의 start/end는 R0와 같은 처방 구간이다 (붙인 날짜 문장은 포함하지 않음).
@@ -24,7 +27,8 @@ start / end:
 
 한계 (R0와 같음):
     날짜가 문장 맨 앞에 있어야 날짜 문장으로 알아본다 (simple_rule_chunker.is_date_sentence).
-    날짜가 문장 중간·뒤에 있는 문서에서는 방문 시작을 놓치고, 그 방문의 처방에 이전 방문 날짜가 붙을 수 있다.
+    날짜가 문장 중간·뒤에 있는 문서에서는 방문 시작을 놓친다. 그런 방문의 처방에는 규칙 4에 따라 날짜를 붙이지 않는다
+    (이전 방문 날짜를 잘못 붙이지는 않지만, 날짜 연결 효과도 없다).
     날짜 인식 규칙을 넓히면 R0와 처방 묶기가 달라져 날짜 연결 효과만 비교할 수 없으므로 R0 규칙을 그대로 쓴다.
 
 입력은 data/synthetic/records.jsonl의 text(원문)뿐이다. 정답 파일(data/gold/)은 읽지 않는다.
@@ -53,6 +57,15 @@ CHUNK_METHOD = "simple_rule_date"
 JOINER = "\n"
 
 
+def has_unrecognized_date(document_text: str, spans: list[tuple[int, int]]) -> bool:
+    """묶음 안에 '날짜 문장이 아닌데 날짜 표현이 있는 문장'이 있는지 (R0가 방문 시작으로 못 알아보는 날짜)."""
+    for s, e in spans:
+        sentence = document_text[s:e]
+        if not is_date_sentence(sentence) and extract_dates(sentence):
+            return True
+    return False
+
+
 def chunk_document(document_text: str, document_id: str, patient_id: str,
                    splitter_backend: str = DEFAULT_BACKEND) -> list[dict[str, Any]]:
     """처방 청크마다 현재 방문의 날짜 문장을 붙여 청크를 생성.
@@ -79,6 +92,15 @@ def chunk_document(document_text: str, document_id: str, patient_id: str,
             first_start, first_end = group["spans"][0]
             if is_date_sentence(document_text[first_start:first_end]):
                 current_date = (first_start, first_end)
+
+        # 날짜 문장이 아닌 문장에 날짜가 있으면 새 방문이 시작됐을 수 있다 (예: "재진은 2026-02-01.").
+        # R0는 이런 문장을 방문 경계로 보지 않으므로, 이전 방문 날짜를 이어 붙이면 잘못된 관계가 생긴다
+        # → 이 묶음부터 다음 날짜 문장까지는 날짜를 붙이지 않는다 (보수적 처리, #20 리뷰).
+        # 기존 데이터(records.jsonl 200명)에는 이런 문장이 없어 결과가 바뀌지 않는다 (2026-12-03 확인)
+        if has_unrecognized_date(document_text, group["spans"]):
+            current_date = None
+
+        if group["kind"] == KIND_HEADER:
             source_spans = [(start, end)]
             date_span = None
         elif group["kind"] == KIND_PRESCRIPTION and current_date is not None:

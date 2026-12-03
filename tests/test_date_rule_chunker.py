@@ -130,7 +130,7 @@ def test_registry_builds_date_rule_chunks():
 
 
 def test_real_records_all_prescription_chunks_have_dates():
-    """실제 200명 문서: R0와 처방 묶기가 같고, 모든 처방 청크에 날짜가 붙는다 (원문만 사용)."""
+    """실제 문서(records.jsonl 앞 40개): R0와 처방 묶기가 같고, 모든 처방 청크에 날짜가 붙는다 (원문만 사용)."""
     path = ROOT / "data" / "synthetic" / "records.jsonl"
     if not path.exists():
         pytest.skip("records.jsonl 없음")
@@ -141,3 +141,41 @@ def test_real_records_all_prescription_chunks_have_dates():
         [(c["document_id"], c["start"], c["end"]) for c in base]
     rx = [c for c in mine if c["metadata"]["chunk_kind"] == "prescription"]
     assert rx and all(c["metadata"]["date_span"] is not None for c in rx)
+
+
+# ---------------------------------------------------------------------------
+# 문장 중간의 날짜: 이전 방문 날짜를 잘못 붙이지 않는다 (#20 리뷰)
+# ---------------------------------------------------------------------------
+
+def test_mid_sentence_date_stops_attaching_previous_visit_date():
+    # 리뷰 재현 입력: "재진은 2026-02-01."은 날짜 문장이 아니라서 R0가 새 방문으로 못 알아본다
+    text = "2026-01-01.\n로사르탄 50mg.\n재진은 2026-02-01.\n암로디핀 5mg."
+    chunks = chunks_of(text)
+    amlodipine = next(c for c in chunks if "암로디핀" in c["text"])
+    # 예전 출력 "2026-01-01.\n암로디핀 5mg." → 이전 방문 날짜를 붙이지 않는다
+    assert amlodipine["text"] == "암로디핀 5mg."
+    assert amlodipine["metadata"]["date_span"] is None
+    assert "2026-01-01" not in amlodipine["metadata"]["dates"]
+    # 처방 묶기·start/end는 R0와 같다
+    assert [(c["start"], c["end"]) for c in chunks] == \
+        [(c["start"], c["end"]) for c in r0.chunk_document(text, "P001-narrative", "P001")]
+
+
+def test_mid_sentence_date_inside_prescription_sentence():
+    text = "2026년 1월 1일 내과 진료. 로사르탄 50mg을 복용한다. 2026년 2월 1일 재진에서 암로디핀 5mg을 추가하였다."
+    # 세 번째 문장은 날짜로 시작하므로 R0가 새 방문으로 알아본다 → 그 방문의 날짜가 붙는다 (기존 동작)
+    assert chunks_of(text)[-1]["metadata"]["dates"] == ["2026-02-01"]
+
+    text = "2026년 1월 1일 내과 진료. 로사르탄 50mg을 복용한다. 재진(2026년 2월 1일)에서 암로디핀 5mg을 추가하였다."
+    last = chunks_of(text)[-1]
+    # 날짜가 문장 중간 → 새 방문일 수 있으므로 1월 날짜를 붙이지 않는다
+    assert last["metadata"]["date_span"] is None
+    assert last["text"] == text[last["start"]:last["end"]]
+
+
+def test_date_attaching_resumes_at_next_date_sentence():
+    text = ("2026-01-01.\n로사르탄 50mg.\n재진은 2026-02-01.\n암로디핀 5mg.\n"
+            "2026-03-01.\n아토르바스타틴 10mg.")
+    last = chunks_of(text)[-1]
+    assert last["metadata"]["dates"] == ["2026-03-01"]
+    assert last["metadata"]["date_span"] is not None
