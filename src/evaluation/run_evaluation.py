@@ -185,7 +185,30 @@ def load_search_index(
 ):
     """현재 데이터셋과 일치하는 확장 실험 인덱스를 불러온다."""
 
-    index_dir = get_index_root(CONFIG) / chunk_method / "all"
+    # 청킹 방법별 인덱스 참조 경로를 확인한다.
+    index_sources = CONFIG["retrieval"].get("index_sources", {})
+    method_sources = index_sources.get("method_sources", {})
+    source_roots = index_sources.get("source_roots", {})
+
+    if chunk_method in method_sources:
+        source_name = method_sources[chunk_method]
+
+        if source_name not in source_roots:
+            raise ValueError(
+                f"등록되지 않은 인덱스 참조 경로입니다: "
+                f"{source_name}"
+            )
+
+        index_root = (
+            PROJECT_ROOT
+            / source_roots[source_name]
+            / "indexes"
+        )
+    else:
+        # 별도 참조 경로가 없으면 기존 경로를 사용한다.
+        index_root = get_index_root(CONFIG)
+
+    index_dir = index_root / chunk_method / "all"
 
     index_path = index_dir / "index.faiss"
     chunks_path = index_dir / "chunks.json"
