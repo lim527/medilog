@@ -33,6 +33,45 @@ SOURCE_DIRECTORIES = {
 }
 
 
+def get_source_root(
+    config: dict[str, Any],
+    method: str,
+) -> Path:
+    """청킹 방법별 검색 결과 루트를 반환한다."""
+    settings = config["rag_comparison"]
+
+    if "method_sources" not in settings:
+        return PROJECT_ROOT / config["paths"]["experiment_results_dir"]
+
+    source = settings["method_sources"][method]
+    return PROJECT_ROOT / settings["source_roots"][source]
+
+
+def get_retrieval_path(
+    config: dict[str, Any],
+    condition: dict[str, Any],
+) -> Path:
+    """실험 조건에 해당하는 검색 결과 파일 경로."""
+    root = get_source_root(config, condition["method"])
+    directory = SOURCE_DIRECTORIES[condition["selection"]]
+    split = config["rag_comparison"]["split"]
+
+    return root / directory / split / "retrieval_results.jsonl"
+
+
+def get_chunk_dir(
+    config: dict[str, Any],
+    method: str,
+) -> Path:
+    """청킹 방법별 청크 및 메타데이터 디렉터리."""
+    root = get_source_root(config, method)
+
+    if method == "full_document":
+        return root / "full_document" / config["rag_comparison"]["split"]
+
+    return root / "indexes" / method / "all"
+
+
 def read_json(path: Path) -> Any:
     """JSON 파일을 읽는다."""
     with path.open(encoding="utf-8") as f:
@@ -340,7 +379,8 @@ def prepare_comparison(
     dataset_hashes = set()
 
     def register_input(path: Path) -> None:
-        input_hashes[str(path.relative_to(PROJECT_ROOT))] = file_hash(path)
+        relative_path = os.path.relpath(path, PROJECT_ROOT)
+        input_hashes[relative_path] = file_hash(path)
 
     register_input(PROJECT_ROOT / config["paths"]["questions"])
     register_input(PROJECT_ROOT / config["paths"]["records"])
@@ -360,14 +400,36 @@ def prepare_comparison(
         "retrieved_chunk_count",
     }
 
-    for selection, directory in SOURCE_DIRECTORIES.items():
-        source_path = (
-            root / directory / split / "retrieval_results.jsonl"
-        )
+    if "method_sources" in settings:
+        source_paths = {
+            get_retrieval_path(config, condition)
+            for condition in settings["conditions"]
+        }
 
+        metadata_sources = {
+            (condition["selection"], get_source_root(
+                config, condition["method"]
+            ))
+            for condition in settings["conditions"]
+            if condition["selection"] in {
+                "full_document", "token_budget"
+            }
+        }
+    else:
+        source_paths = {
+            root / directory / split / "retrieval_results.jsonl"
+            for directory in SOURCE_DIRECTORIES.values()
+        }
+
+        metadata_sources = {
+            ("full_document", root),
+            ("token_budget", root),
+        }
+
+    for source_path in sorted(source_paths):
         register_input(source_path)
 
-        retrieval_sources[selection] = [
+        retrieval_sources[source_path] = [
             {
                 key: value
                 for key, value in row.items()
@@ -376,11 +438,14 @@ def prepare_comparison(
             for row in read_jsonl(source_path)
         ]
 
-    # 전체 문서 및 토큰 예산 실험의 데이터셋 정보를 확인한다.
-    for directory in ("full_document", "token_budget"):
-        metadata_path = root / directory / split / "metadata.json"
-        metadata = read_json(metadata_path)
+    for selection, source_root in sorted(metadata_sources):
+        directory = SOURCE_DIRECTORIES[selection]
 
+        metadata_path = (
+            source_root / directory / split / "metadata.json"
+        )
+
+        metadata = read_json(metadata_path)
         register_input(metadata_path)
 
         if metadata["split"] != split:
@@ -394,7 +459,7 @@ def prepare_comparison(
 
         dataset_hashes.add(metadata["dataset_hash"])
 
-        if directory == "token_budget":
+        if selection == "token_budget":
             if metadata["embedding_model"] != config["retrieval"]["embedding_model"]:
                 raise ValueError("토큰 예산 임베딩 모델 불일치")
 
@@ -412,11 +477,9 @@ def prepare_comparison(
         selection = condition["selection"]
 
         if method not in chunk_maps:
-            if method == "full_document":
-                chunk_dir = root / "full_document" / split
-            else:
-                chunk_dir = root / "indexes" / method / "all"
+            chunk_dir = get_chunk_dir(config, method)
 
+            if method != "full_document":
                 metadata_path = chunk_dir / "metadata.json"
                 metadata = read_json(metadata_path)
 
@@ -441,7 +504,9 @@ def prepare_comparison(
 
         rows_by_qid = {}
 
-        for row in retrieval_sources[selection]:
+        source_path = get_retrieval_path(config, condition)
+
+        for row in retrieval_sources[source_path]:
             if not matches_condition(row, condition, doc_format):
                 continue
 
@@ -637,7 +702,7 @@ def get_output_dir(
     return (
         PROJECT_ROOT
         / config["paths"]["experiment_results_dir"]
-        / "rag_comparison"
+        / config["rag_comparison"].get("output_subdir", "rag_comparison")
         / config["rag_comparison"]["split"]
         / model
         / doc_format
@@ -917,11 +982,6 @@ def combine_comparison_results(
     """기존 검색 지표와 실제 답변 평가 결과를 결합한다."""
     metadata = prepared["metadata"]
 
-    root = (
-        PROJECT_ROOT
-        / config["paths"]["experiment_results_dir"]
-    )
-
     # 생성 이후 검색 결과가 변경되지 않았는지 검사한다.
     for relative_path, expected_hash in metadata[
         "input_file_hashes"
@@ -929,18 +989,22 @@ def combine_comparison_results(
         if file_hash(PROJECT_ROOT / relative_path) != expected_hash:
             raise ValueError(f"실험 입력 파일이 변경되었습니다: {relative_path}")
 
+    source_paths = {
+        get_retrieval_path(config, condition)
+        for condition in metadata["conditions"]
+    }
+
     sources = {
-        selection: read_jsonl(
-            root / directory / metadata["split"]
-            / "retrieval_results.jsonl"
-        )
-        for selection, directory in SOURCE_DIRECTORIES.items()
+        path: read_jsonl(path)
+        for path in sorted(source_paths)
     }
 
     retrieval_by_key = {}
 
     for condition in metadata["conditions"]:
-        for row in sources[condition["selection"]]:
+        source_path = get_retrieval_path(config, condition)
+
+        for row in sources[source_path]:
             if not matches_condition(
                 row,
                 condition,
@@ -1239,23 +1303,13 @@ def run_comparison_evaluation(config, prepared, output_dir):
         read_jsonl(PROJECT_ROOT / paths["record_spans"])
     )
 
-    root = PROJECT_ROOT / paths["experiment_results_dir"]
     chunks_by_id = {}
 
     for method in {
         condition["method"]
         for condition in metadata["conditions"]
     }:
-        if method == "full_document":
-            path = (
-                root / "full_document"
-                / metadata["split"] / "chunks.json"
-            )
-        else:
-            path = (
-                root / "indexes"
-                / method / "all" / "chunks.json"
-            )
+        path = get_chunk_dir(config, method) / "chunks.json"
 
         chunk_map = load_chunk_map(path, method)
 
@@ -1342,6 +1396,12 @@ def main() -> None:
         action="store_true",
     )
 
+    parser.add_argument(
+        "--additional",
+        action="store_true",
+        help="추가 RAG Validation 비교 실험 실행",
+    )
+
     args = parser.parse_args()
 
     if (
@@ -1358,6 +1418,9 @@ def main() -> None:
             parser.error("--request-interval은 유한한 양수여야 합니다.")
 
     config = load_config()
+
+    if args.additional:
+        config["rag_comparison"] = config["rag_comparison_additional"]
 
     prepared = prepare_comparison(
         config,

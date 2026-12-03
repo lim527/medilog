@@ -109,6 +109,32 @@ rag_comparison:
     - {id: fixed_256_b768, method: fixed_256, selection: token_budget, token_budget: 768}
     - {id: simple_rule_b768, method: simple_rule, selection: token_budget, token_budget: 768}
 
+# ===== 추가 RAG Validation 비교 실험 =====
+rag_comparison_additional:
+  split: val
+  doc_formats: [narrative, table]
+
+  output_subdir: rag_comparison_additional
+
+  # 현재 프로젝트 루트 기준 상대 경로
+  source_roots:
+    legacy: ../medilog/results/retrieval-200
+    current: results/retrieval-200
+
+  method_sources:
+    fixed_256: legacy
+    simple_rule: legacy
+    learned_a0: current
+    simple_rule_date: current
+
+  conditions:
+    - {id: learned_a0_k3, method: learned_a0, selection: top_k, k: 3}
+    - {id: simple_rule_date_k3, method: simple_rule_date, selection: top_k, k: 3}
+    - {id: fixed_256_b256, method: fixed_256, selection: token_budget, token_budget: 256}
+    - {id: simple_rule_b256, method: simple_rule, selection: token_budget, token_budget: 256}
+    - {id: learned_a0_b256, method: learned_a0, selection: token_budget, token_budget: 256}
+    - {id: simple_rule_date_b256, method: simple_rule_date, selection: token_budget, token_budget: 256}
+
 # ===== 경계 분류 모델 설정 (A안: KLUE-RoBERTa 경계 분류) =====
 # A안 확정(2026-11-18, docs/project_context.md 2장)
 boundary_model:
