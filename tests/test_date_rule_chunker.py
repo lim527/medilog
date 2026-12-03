@@ -179,3 +179,36 @@ def test_date_attaching_resumes_at_next_date_sentence():
     last = chunks_of(text)[-1]
     assert last["metadata"]["dates"] == ["2026-03-01"]
     assert last["metadata"]["date_span"] is not None
+
+
+def test_past_reference_date_sentence_is_not_attached():
+    # #20 2차 리뷰 재현 입력: 날짜로 시작하지만 과거 진료를 가리키는 문장
+    text = "2026-02-01.\n2026-01-01에 이전 진료를 받았다.\n암로디핀 5mg."
+    chunks = chunks_of(text)
+    amlodipine = next(c for c in chunks if "암로디핀" in c["text"])
+    # 예전 출력 "2026-01-01에 이전 진료를 받았다.\n암로디핀 5mg." → 과거 날짜를 방문 날짜로 쓰지 않는다
+    assert amlodipine["text"] == "암로디핀 5mg."
+    assert amlodipine["metadata"]["date_span"] is None
+    # R0 묶음·경계는 그대로
+    assert [(c["start"], c["end"]) for c in chunks] == \
+        [(c["start"], c["end"]) for c in r0.chunk_document(text, "P001-narrative", "P001")]
+
+
+def test_earlier_date_sentence_without_past_words_is_not_attached():
+    # 과거 표현이 없어도 직전 방문보다 늦지 않은 날짜는 새 방문이 아니다 (기록은 날짜 순서)
+    text = "2026-02-01.\n2026-01-15에 혈압이 높았다.\n암로디핀 5mg."
+    amlodipine = next(c for c in chunks_of(text) if "암로디핀" in c["text"])
+    assert amlodipine["metadata"]["date_span"] is None
+
+
+def test_past_reference_as_first_date_sentence_is_not_attached():
+    # 비교할 방문 날짜가 없는 문서 첫 날짜도 과거 표현이 있으면 방문 날짜로 쓰지 않는다
+    text = "2026-01-01에 이전 진료를 받았다.\n암로디핀 5mg."
+    amlodipine = next(c for c in chunks_of(text) if "암로디핀" in c["text"])
+    assert amlodipine["metadata"]["date_span"] is None
+
+
+def test_date_attaching_resumes_after_past_reference():
+    text = "2026-02-01.\n2026-01-01에 이전 진료를 받았다.\n암로디핀 5mg.\n2026-03-01.\n로사르탄 50mg."
+    last = chunks_of(text)[-1]
+    assert last["text"] == "2026-03-01.\n로사르탄 50mg."

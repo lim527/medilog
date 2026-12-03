@@ -17,6 +17,9 @@
     4. 날짜 문장이 아닌 문장에 날짜 표현이 있으면(문장 중간의 날짜), 그 묶음부터 다음 날짜 문장까지는
        날짜를 붙이지 않는다. 새 방문일 수 있는데 R0는 이를 방문 시작으로 못 알아보므로,
        이전 방문 날짜를 붙이면 R0에 없던 잘못된 관계가 생기기 때문이다 (#20 리뷰)
+    5. 날짜로 시작하는 문장이라도 과거 진료 참조이면 방문 날짜로 쓰지 않고, 다음 날짜 문장까지 날짜를 붙이지 않는다
+       (예: "2026-01-01에 이전 진료를 받았다."). R0 묶음·경계는 그대로 둔다 (#20 2차 리뷰)
+       - 과거 참조: 직전 방문 날짜보다 늦지 않은 날짜(기록은 방문 날짜 순서), 또는 "이전"·"지난"·"과거" 표현이 있는 문장
 
 start / end:
     처방 청크의 start/end는 R0와 같은 처방 구간이다 (붙인 날짜 문장은 포함하지 않음).
@@ -53,6 +56,9 @@ from src.chunking.simple_rule_chunker import (
 
 CHUNK_METHOD = "simple_rule_date"
 
+# 날짜 문장이 새 방문이 아니라 과거 진료를 가리킨다는 표현 (규칙 5)
+PAST_REFERENCE_WORDS = ("이전", "지난", "과거")
+
 # 날짜 문장과 처방 구간을 이어 붙일 때 쓰는 구분자 (원문에 없는 글자는 이것 하나뿐)
 JOINER = "\n"
 
@@ -64,6 +70,19 @@ def has_unrecognized_date(document_text: str, spans: list[tuple[int, int]]) -> b
         if not is_date_sentence(sentence) and extract_dates(sentence):
             return True
     return False
+
+
+def is_past_reference(sentence: str, last_visit_date: str | None) -> bool:
+    """날짜 문장이 새 방문 시작이 아니라 과거 진료 참조인지 (규칙 5).
+
+    기록은 방문 날짜 순서로 쓰여 있으므로(records.jsonl 날짜 문장 2,844개 모두 직전보다 늦음, 2026-12-03 확인)
+    직전 방문 날짜보다 늦지 않은 날짜는 새 방문이 아니다. 문서 첫 날짜처럼 비교할 날짜가 없을 때를 위해
+    과거 표현("이전" 등)도 함께 본다.
+    """
+    if any(word in sentence for word in PAST_REFERENCE_WORDS):
+        return True
+    dates = extract_dates(sentence)
+    return bool(dates and last_visit_date and dates[0] <= last_visit_date)
 
 
 def chunk_document(document_text: str, document_id: str, patient_id: str,
@@ -84,14 +103,21 @@ def chunk_document(document_text: str, document_id: str, patient_id: str,
     tokenizer = load_tokenizer()
     chunks: list[dict[str, Any]] = []
     current_date: tuple[int, int] | None = None   # 현재 방문의 날짜 문장 구간
+    last_visit_date: str | None = None            # 마지막으로 방문 시작으로 인정한 날짜 (YYYY-MM-DD)
 
     for group in group_sentences(document_text, splitter_backend):
         start, end = group["spans"][0][0], group["spans"][-1][1]
 
         if group["kind"] == KIND_HEADER:
             first_start, first_end = group["spans"][0]
-            if is_date_sentence(document_text[first_start:first_end]):
-                current_date = (first_start, first_end)
+            first_sentence = document_text[first_start:first_end]
+            if is_date_sentence(first_sentence):
+                if is_past_reference(first_sentence, last_visit_date):
+                    # 과거 진료 참조 → 방문 날짜로 쓰지 않고, 현재 방문 날짜도 불확실하므로 붙이지 않는다
+                    current_date = None
+                else:
+                    current_date = (first_start, first_end)
+                    last_visit_date = extract_dates(first_sentence)[0]
 
         # 날짜 문장이 아닌 문장에 날짜가 있으면 새 방문이 시작됐을 수 있다 (예: "재진은 2026-02-01.").
         # R0는 이런 문장을 방문 경계로 보지 않으므로, 이전 방문 날짜를 이어 붙이면 잘못된 관계가 생긴다
