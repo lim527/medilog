@@ -10,7 +10,7 @@ src/chunking/learned_chunker.py가 바로 불러 쓰는 경로에 저장한다.
     - 토큰화는 boundary_inputs.encode_pairs() (klue/roberta-base라 token_type_ids를 넘기지 않음)
     - AutoModelForSequenceClassification(num_labels=2, label 1 = 경계)을 학습하고,
       save_pretrained로 모델과 토크나이저를 {paths.boundary_models_dir}/{모델 이름}/ 에 함께 저장한다
-      (예: results/boundary_models/learned_a0/. A3는 따로 학습하지 않고 learned_a2를 쓴다)
+      (예: results/boundary_models/learned_a0/. A3는 따로 학습하지 않고 기반 모델(현재 learned_a0)을 쓴다)
 
 데이터:
     - 라벨: data/interim/boundary_labels.jsonl (make_boundary_labels.py 출력, 0/1만. ambiguous는 다른 파일)
@@ -48,7 +48,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 LABELS_FILE = "boundary_labels.jsonl"
 RULE_NON_RX = "non_rx_sentence"  # make_boundary_labels.RULE_NON_RX (머리말 경계)
 FORMATS = ("narrative", "table")
-TRAIN_VARIANTS = ("a0", "a1", "a2")  # A3는 A2 모델 + 추론 설정이라 학습하지 않는다
+TRAIN_VARIANTS = ("a0", "a1", "a2")  # A3는 기반 모델(현재 A0) + 추론 설정이라 학습하지 않는다
 
 
 def _read_jsonl(path: Path) -> list[dict[str, Any]]:
@@ -150,7 +150,7 @@ def train(variant: str, limit: int | None = None, lr: float | None = None, batch
     from transformers import AutoModelForSequenceClassification, AutoTokenizer, set_seed
 
     if variant not in TRAIN_VARIANTS:
-        raise ValueError(f"학습할 수 있는 버전: {TRAIN_VARIANTS} (A3는 A2 모델을 쓴다)")
+        raise ValueError(f"학습할 수 있는 버전: {TRAIN_VARIANTS} (A3는 기반 모델(현재 A0)을 쓴다)")
     for name, value in (("limit", limit), ("batch_size", batch_size), ("epochs", epochs)):
         if value is not None and value < 1:
             raise ValueError(f"{name}는 1 이상이어야 합니다: {value}")

@@ -60,9 +60,9 @@ def test_parse_variant_versions():
     a2 = parse_variant("learned_a2")
     assert a2.features == InputFeatures(True, True, True) and not a2.tuned_inference
 
-    # A3는 새 모델이 아니라 A2 모델 + 튜닝된 추론 설정
+    # A3는 새 모델이 아니라 A0 모델 + 튜닝된 추론 설정 (팀 결정 2026-12-02, A3_BASE = "a0")
     a3 = parse_variant("learned_a3")
-    assert (a3.model_name, a3.features, a3.tuned_inference) == ("learned_a2", a2.features, True)
+    assert (a3.model_name, a3.features, a3.tuned_inference) == ("learned_a0", a0.features, True)
 
 
 def test_parse_variant_ablation():
@@ -70,9 +70,6 @@ def test_parse_variant_ablation():
     assert v.model_name == "learned_a2_no_date"
     assert v.features == InputFeatures(use_context=True, use_date=False, use_drug=True)
 
-    v = parse_variant("learned_a3_no_context")
-    assert v.model_name == "learned_a2_no_context" and v.tuned_inference
-    assert v.features == InputFeatures(use_context=False, use_date=True, use_drug=True)
 
 
 @pytest.mark.parametrize("bad", ["learned", "learned_a9", "learned_a2_no_xyz", "fixed_256"])
@@ -270,9 +267,9 @@ def test_inference_settings_per_version():
     assert lc.get_inference_settings("learned_a3", CONFIG) == (bm["threshold"], bm["max_chunk_tokens"])
 
 
-def test_checkpoint_dir_a3_uses_a2_model():
-    assert lc.checkpoint_dir("learned_a3", CONFIG) == lc.checkpoint_dir("learned_a2", CONFIG)
-    assert lc.checkpoint_dir("learned_a3", CONFIG).name == "learned_a2"
+def test_checkpoint_dir_a3_uses_a0_model():
+    assert lc.checkpoint_dir("learned_a3", CONFIG) == lc.checkpoint_dir("learned_a0", CONFIG)
+    assert lc.checkpoint_dir("learned_a3", CONFIG).name == "learned_a0"
 
 
 def test_chunk_document_with_fake_scorer_uses_variant_inputs():
@@ -325,12 +322,12 @@ def test_boundary_model_loads_saved_checkpoint(tmp_path):
     tiny = RobertaConfig(vocab_size=tokenizer.vocab_size, hidden_size=32, num_hidden_layers=1,
                          num_attention_heads=2, intermediate_size=64, max_position_embeddings=300,
                          num_labels=2, pad_token_id=tokenizer.pad_token_id)
-    ckpt = tmp_path / "learned_a2"
+    ckpt = tmp_path / "learned_a0"
     AutoModelForSequenceClassification.from_config(tiny).save_pretrained(ckpt)
     tokenizer.save_pretrained(ckpt)
 
     config = {**CONFIG, "paths": {**CONFIG["paths"], "boundary_models_dir": str(tmp_path)}}
-    # A3 → learned_a2 폴더. CPU 고정 (macOS에서는 스레드 1개로 제한되어 faiss와 같이 돌아도 안전)
+    # A3 → learned_a0 폴더. CPU 고정 (macOS에서는 스레드 1개로 제한되어 faiss와 같이 돌아도 안전)
     model = lc.load_boundary_model("learned_a3", config, device="cpu")
 
     spans, probs = lc.predict_gap_probs(model, NARRATIVE, "learned_a3", config)
