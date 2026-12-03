@@ -125,6 +125,9 @@
   - 평가 질문 다시 생성 (환자당 3개 → 600개) — `feat/questions-200`에서 완료 (분할별 배분, 2026-11-27)
   - 인덱스 다시 생성 (전체 토큰 약 13배)
   - 데이터 개수를 숫자로 박아 둔 테스트 갱신 (`tests/test_full_index.py`, `feat/boundary-labels`의 `tests/test_make_boundary_labels.py`)
+- A안 진행 (2026-12-02)
+  - A0 학습 완료: val 경계 F1 서술형·표형 모두 1.0 (1 epoch부터 1.0, 템플릿 단서가 뚜렷해서). 모델은 공용 드라이브 `learned_a0`, 학습 코드는 PR #17 (`feat/train-boundary`)
+  - A1·A2·Ablation은 보류 (팀 합의). A3는 A0 기반으로 진행
 
 ### 역할3 진행 상황 (2026-11-29)
 
@@ -274,6 +277,28 @@ python -m src.evaluation.run_rag_comparison --doc-format narrative --evaluate-on
 - RAG 비교 통합 테스트는 로컬 Validation 검색 결과 파일을 필요로 한다.
 - 남은 작업: 실제 LLM 답변 생성 완료 → 답변 평가 → 정확도·오연결·비용 비교 및 오류 분석 → 최종 문서 갱신 → PR.
 
+### 일반화 검증 (2026-12-02, `feat/generalization-set`)
+
+A0가 템플릿 단서만 외운 것은 아닌지 확인하기 위해, 처음 보는 표현으로 쓴 문서에서 R0·A0 경계를 평가했다.
+
+- 만든 방법: test 환자 30명의 같은 처방 이력을 새 표현·문장 구조·날짜 형식으로 다시 썼다 (`src/preprocess/render_generalization.py`). 정답(처방 이력)은 그대로이고 문장만 바뀐다.
+  - 결과: `data/synthetic/generalization_records.jsonl`, `data/gold/generalization_record_spans.jsonl` (서술형·표형 각 30개). 문서 ID에 `-gen`을 붙여 기존 문서와 구분한다.
+  - 기존 데이터 파일은 바꾸지 않았다 (생성 전후 해시 동일).
+  - 제외한 것: 연도 없는 날짜, 상대 날짜("2주 뒤" 등)
+- 결과 (`results/generalization/metrics.json`, 평가 코드 `src/evaluation/evaluate_generalization.py`, 기존 → 일반화)
+
+  | 방법 | 서술형 경계 F1 | 머리말 제외 F1 | 처방 보존율 (서술형) | 표형 경계 F1 |
+  | --- | --- | --- | --- | --- |
+  | R0 | 0.885 → 0.786 | 1.000 → 0.897 | 1.000 → 0.967 | 0.889 → 0.771 |
+  | A0 | 1.000 → 0.847 | 1.000 → 0.847 | 1.000 → 0.824 | 1.000 → 0.889 |
+
+  - 머리말 제외 F1: 날짜·진단 문장(머리말) 경계를 뺀 처방 경계만의 F1. 처방 보존율: 처방 한 건이 한 청크 안에 온전히 들어간 비율.
+- 해석
+  - R0·A0 모두 새 표현에서 성능이 떨어진다.
+  - A0는 약 이름 없이 시작하는 문장(예: 용량·횟수만 이어 쓴 문장)을 새 처방으로 잘라, 서술형 처방 보존율이 R0보다 낮아졌다 (0.824 vs 0.967).
+  - R0는 날짜가 문장 맨 앞에 없으면 방문 경계를 놓친다 (표형 R0 하락 원인은 아직 분석하지 않음).
+- ambiguous 경계 11개(서술형)는 위 F1에서 빼고 따로 보고한다 (`results/generalization/ambiguous_pairs.jsonl`, 로컬 파일).
+
 ## 7. 팀 결정 (2026-11-18)
 
 - 약물 목록 30종 확정 (`configs/drug_list.csv`)
@@ -313,6 +338,10 @@ python -m src.evaluation.run_rag_comparison --doc-format narrative --evaluate-on
 - 할 일
   - R0(`simple_rule_chunker.py`)의 offsets 인자 제거 → 원문 텍스트만 입력으로 사용
   - 공통 문장 분리 함수 하나로 경계 라벨 생성과 추론을 통일하고, gold 문장 경계와의 일치율을 측정
+- A0 이후 (2026-12-02)
+  - A1·A2·Ablation은 보류한다. A3는 A0 기반으로 진행한다.
+  - 일반화 세트는 기존 test와 섞지 않고 별도로 보존·보고한다.
+  - 일반화 세트로 드러난 약점의 재학습(표현 증강)은 이번에는 하지 않고 향후 과제로 남긴다.
 
 ### 역할3 추가 실험 작업 규칙 (2026-11-29)
 
