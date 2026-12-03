@@ -22,7 +22,8 @@ A안 경계 분류 모델의 입력 만들기 (학습·추론 공용).
           · 뒤 날짜: 뒤 문장이 날짜 문장이면 그 날짜, 아니면 앞 날짜와 같음
           · 약물: 앞 문장 / 뒤 문장에 나오는 약물명 (configs/drug_list.csv 사전)
           · 정보가 없으면 "없음"으로 쓴다 (입력 모양을 일정하게 유지)
-    - A3: 새 모델이 아니라 A2 모델 + 추론 설정(임계값·최대 청크 크기) 최적화 → 입력은 A2와 같다
+    - A3: 새 모델이 아니라 기반 모델(A3_BASE) + 추론 설정(임계값·최대 청크 크기) 최적화 → 입력은 기반 모델과 같다
+          팀 결정(2026-12-02): A1·A2는 보류하고 A3는 A0 기반으로 진행 → A3_BASE = "a0"
     - Ablation: learned_a2_no_context / learned_a2_no_date / learned_a2_no_drug 처럼
       "_no_{요소}"를 붙이면 그 요소만 뺀다 (configs/default.yaml chunking.learned_variants 주석)
 """
@@ -56,6 +57,9 @@ BASE_FEATURES = {
     "a2": InputFeatures(use_context=True, use_date=True, use_drug=True),
 }
 
+# A3가 쓰는 학습 모델 버전 (팀 결정 2026-12-02: A0 기반. A2를 재개하면 "a2"로 바꾼다)
+A3_BASE = "a0"
+
 # Ablation 접미사 → 끄는 요소
 ABLATION_FIELDS = {"context": "use_context", "date": "use_date", "drug": "use_drug"}
 
@@ -65,7 +69,7 @@ class LearnedVariant:
     """청킹 방법 이름(learned_*)을 해석한 결과."""
 
     method: str             # 청킹 방법 이름 그대로 (예: learned_a3, learned_a2_no_date)
-    model_name: str         # 체크포인트 폴더 이름 = 학습한 모델 이름 (A3는 A2 모델을 쓰므로 learned_a2)
+    model_name: str         # 체크포인트 폴더 이름 = 학습한 모델 이름 (A3는 A3_BASE 모델, 현재 learned_a0)
     features: InputFeatures
     tuned_inference: bool   # True면 A3: Validation에서 고른 임계값·최대 청크 크기를 쓴다
 
@@ -75,7 +79,7 @@ def parse_variant(method: str) -> LearnedVariant:
 
     예:
         learned_a0          → 모델 learned_a0, 두 문장만
-        learned_a3          → 모델 learned_a2, A2 입력, 튜닝된 추론 설정
+        learned_a3          → 모델 learned_a0, A0 입력, 튜닝된 추론 설정 (A3_BASE = "a0")
         learned_a2_no_date  → 모델 learned_a2_no_date, A2 입력에서 날짜만 뺌
     """
     if not method.startswith(LEARNED_PREFIX):
@@ -84,7 +88,7 @@ def parse_variant(method: str) -> LearnedVariant:
     version, *ablations = method.removeprefix(LEARNED_PREFIX).split("_no_")
 
     tuned = version == "a3"
-    base = "a2" if tuned else version
+    base = A3_BASE if tuned else version
     if base not in BASE_FEATURES:
         raise ValueError(f"알 수 없는 A안 버전입니다: {method} (가능: a0, a1, a2, a3)")
 
@@ -94,7 +98,7 @@ def parse_variant(method: str) -> LearnedVariant:
             raise ValueError(f"알 수 없는 Ablation 요소입니다: {method} (가능: {', '.join(ABLATION_FIELDS)})")
         features = replace(features, **{ABLATION_FIELDS[name]: False})
 
-    # A3 Ablation은 A2 Ablation 모델을 쓴다 (예: learned_a3_no_date → learned_a2_no_date)
+    # A3 Ablation은 기반 모델의 Ablation 모델을 쓴다 (예: A3_BASE가 a2면 learned_a3_no_date → learned_a2_no_date)
     model_name = LEARNED_PREFIX + "_no_".join([base, *ablations])
     return LearnedVariant(method=method, model_name=model_name, features=features, tuned_inference=tuned)
 

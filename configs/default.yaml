@@ -121,6 +121,12 @@ boundary_model:
   inference_batch_size: 64
   # 추론 설정 (src/chunking/learned_chunker.py)
   default_threshold: 0.5  # A0·A1·A2(+Ablation)의 경계 임계값. 최대 청크 크기 제한 없음
-  threshold: 0.5          # A3 경계 판단 확률 임계값 (초기값, A3에서 Validation으로 선택)
-  max_chunk_tokens: 256   # A3 청크 최대 토큰 수, KURE-v1 기준 (초기값, A3에서 Validation으로 선택)
+  # A3 최종 설정 (2026-12-03 val 튜닝으로 고정, src/evaluation/tune_a3.py). Test를 본 뒤에는 바꾸지 않는다
+  # A0 경계 확률이 0.01 미만 / 0.99 이상으로만 나와 임계값 영향 없음, 크기 제한은 val 경계 지표를 낮추기만 함 → A3 = A0
+  threshold: 0.5          # A3 경계 판단 확률 임계값
+  max_chunk_tokens: null  # A3 청크 최대 토큰 수 (KURE-v1 기준). null = 제한 없음
+  # A3 튜닝 후보 (src/evaluation/tune_a3.py, val 환자만 사용. Test를 본 뒤에는 바꾸지 않는다)
+  a3_grid:
+    thresholds: [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9]
+    max_chunk_tokens: [null, 32, 48, 64, 128, 256]   # null = 제한 없음
   selection_metric: validation_boundary_f1   # 최종 하이퍼파라미터 선택 기준 (validation Boundary F1)

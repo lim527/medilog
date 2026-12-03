@@ -25,7 +25,7 @@ A안은 2026-11-18에 확정됐다 (docs/project_context.md 2장).
 
 체크포인트: {paths.boundary_models_dir}/{모델 이름}/ 에 transformers save_pretrained 형식
 (AutoModelForSequenceClassification, num_labels=2, label 1 = 경계)과 토크나이저를 함께 저장한다.
-A3는 A2 모델(learned_a2)을 그대로 쓴다. 체크포인트는 results/ 아래라 Git에 올라가지 않는다.
+A3는 기반 모델(boundary_inputs.A3_BASE, 현재 learned_a0)을 그대로 쓴다. 체크포인트는 results/ 아래라 Git에 올라가지 않는다.
 
 출력은 docs/schemas.md 3장 청크 형식, chunk_method는 방법 이름 그대로(learned_a0 등)다.
 청크 text는 원문의 연속 구간 그대로다 (source_spans 1개).
@@ -73,12 +73,14 @@ def get_inference_settings(method: str, config: dict[str, Any]) -> tuple[float, 
     """방법 이름 → (임계값, 최대 청크 토큰 수). 최대 크기 None = 제한 없음."""
     bm = config["boundary_model"]
     if parse_variant(method).tuned_inference:
-        return float(bm["threshold"]), int(bm["max_chunk_tokens"])
+        # max_chunk_tokens가 null이면 A3도 크기 제한 없음 (A3 튜닝에서 "제한 없음"이 뽑힐 수 있다)
+        max_tokens = bm["max_chunk_tokens"]
+        return float(bm["threshold"]), (None if max_tokens is None else int(max_tokens))
     return float(bm["default_threshold"]), None
 
 
 def checkpoint_dir(method: str, config: dict[str, Any]) -> Path:
-    """방법 이름 → 체크포인트 폴더 (A3는 A2 모델 폴더)."""
+    """방법 이름 → 체크포인트 폴더 (A3는 기반 모델 폴더, 현재 learned_a0)."""
     return PROJECT_ROOT / config["paths"]["boundary_models_dir"] / parse_variant(method).model_name
 
 
@@ -136,7 +138,7 @@ class BoundaryModel:
 
 def load_boundary_model(method: str, config: dict[str, Any] | None = None,
                         device: str | None = None) -> BoundaryModel:
-    """방법 이름에 맞는 체크포인트를 불러온다 (A3 → A2 체크포인트). device 생략 시 cuda > mps > cpu."""
+    """방법 이름에 맞는 체크포인트를 불러온다 (A3 → 기반 모델 체크포인트, 현재 learned_a0). device 생략 시 cuda > mps > cpu."""
     config = config if config is not None else load_config()
     bm = config["boundary_model"]
     return BoundaryModel(
@@ -349,7 +351,7 @@ def chunk_all_documents(
 
 @lru_cache(maxsize=2)
 def _cached_model(path: str, max_length: int, batch_size: int) -> BoundaryModel:
-    # 같은 체크포인트(learned_a2와 learned_a3)는 한 번만 불러온다
+    # 같은 체크포인트(learned_a3와 그 기반 모델, 현재 learned_a0)는 한 번만 불러온다
     return BoundaryModel(path, max_length=max_length, batch_size=batch_size)
 
 
