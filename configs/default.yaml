@@ -59,6 +59,7 @@ chunking:
     - fixed            # fixed_chunker.py
     - structure_aware   # structure_chunker.py
     - simple_rule       # simple_rule_chunker.py (R0)
+    - simple_rule_date  # date_rule_chunker.py (R0 + 처방 청크마다 방문 날짜 문장 연결)
     - rule_based        # rule_chunker.py (B안: R1 약+속성 / R2 날짜 연결 / R3 과거-현재 연결)
     - learned            # learned_chunker.py (A안: KLUE-RoBERTa 경계 분류)
   # A안 버전별 방법 이름 (src/chunking/registry.py, 결과 파일의 chunk_method 값)

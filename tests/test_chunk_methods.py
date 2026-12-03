@@ -28,7 +28,7 @@ CONFIG = {"chunking": {"chunk_size_candidates": [64, 256],
 
 def test_available_methods_order_and_names():
     assert available_chunk_methods(CONFIG) == [
-        "fixed_64", "fixed_256", "simple_rule", "learned_a0", "learned_a1", "learned_a2", "learned_a3"]
+        "fixed_64", "fixed_256", "simple_rule", "simple_rule_date", "learned_a0", "learned_a1", "learned_a2", "learned_a3"]
 
 
 def test_minimal_config_without_learned_variants_uses_default():
@@ -41,7 +41,7 @@ def test_minimal_config_without_learned_variants_uses_default():
 def test_real_config_keeps_existing_fixed_methods():
     assert run_evaluation.CHUNK_METHODS == ["fixed_64", "fixed_128", "fixed_256", "fixed_512", "fixed_1024"]
     assert run_evaluation.CHUNK_METHODS == fixed_chunk_methods(run_evaluation.CONFIG)
-    assert {"simple_rule", "learned_a0", "learned_a3"} <= set(run_evaluation.AVAILABLE_CHUNK_METHODS)
+    assert {"simple_rule", "simple_rule_date", "learned_a0", "learned_a3"} <= set(run_evaluation.AVAILABLE_CHUNK_METHODS)
 
 
 def test_unknown_method_rejected():

@@ -8,6 +8,7 @@ src/retrieval/build_indexes.py, src/evaluation/run_evaluation.py, src/evaluation
 방법 이름 규칙 (results/indexes/{chunk_method}/, 결과 파일의 chunk_method 값과 같다):
     - fixed_{크기}       : Fixed-size (configs/default.yaml chunking.chunk_size_candidates)
     - simple_rule        : R0 Simple Rule (A안·B안 공통 기준선)
+    - simple_rule_date   : 날짜 포함 규칙 (R0 + 처방 청크마다 방문 날짜 문장 연결, date_rule_chunker.py)
     - learned_a0 ~ a3    : A안 학습 기반 (configs/default.yaml chunking.learned_variants)
                            Ablation 버전은 learned_{버전}_{제거 요소} 형식으로 추가한다 (예: learned_a2_no_date)
     - structure_aware, rule_based : 구현되면 추가
@@ -23,6 +24,7 @@ from typing import Any, Callable
 ChunkFn = Callable[[list[dict[str, Any]]], list[dict[str, Any]]]
 
 SIMPLE_RULE = "simple_rule"
+SIMPLE_RULE_DATE = "simple_rule_date"
 DEFAULT_LEARNED_VARIANTS = ["learned_a0", "learned_a1", "learned_a2", "learned_a3"]
 
 
@@ -43,8 +45,8 @@ def learned_chunk_methods(config: dict[str, Any]) -> list[str]:
 
 
 def available_chunk_methods(config: dict[str, Any]) -> list[str]:
-    """이름으로 지정할 수 있는 모든 청킹 방법 (fixed → simple_rule → learned 순서)."""
-    return fixed_chunk_methods(config) + [SIMPLE_RULE] + learned_chunk_methods(config)
+    """이름으로 지정할 수 있는 모든 청킹 방법 (fixed → simple_rule → simple_rule_date → learned 순서)."""
+    return fixed_chunk_methods(config) + [SIMPLE_RULE, SIMPLE_RULE_DATE] + learned_chunk_methods(config)
 
 
 def _fixed_chunker(chunk_size: int) -> ChunkFn:
@@ -65,6 +67,17 @@ def _fixed_chunker(chunk_size: int) -> ChunkFn:
 def _simple_rule_chunker(config: dict[str, Any]) -> ChunkFn:
     def chunk_records(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
         from src.chunking.simple_rule_chunker import chunk_all_documents
+        from src.chunking.sentence_splitter import DEFAULT_BACKEND
+
+        backend = config.get("chunking", {}).get("sentence_splitter", DEFAULT_BACKEND)
+        return chunk_all_documents(records, backend)
+
+    return chunk_records
+
+
+def _date_rule_chunker(config: dict[str, Any]) -> ChunkFn:
+    def chunk_records(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        from src.chunking.date_rule_chunker import chunk_all_documents
         from src.chunking.sentence_splitter import DEFAULT_BACKEND
 
         backend = config.get("chunking", {}).get("sentence_splitter", DEFAULT_BACKEND)
@@ -94,4 +107,6 @@ def get_chunker(chunk_method: str, config: dict[str, Any]) -> ChunkFn:
         return _fixed_chunker(int(chunk_method.removeprefix("fixed_")))
     if chunk_method == SIMPLE_RULE:
         return _simple_rule_chunker(config)
+    if chunk_method == SIMPLE_RULE_DATE:
+        return _date_rule_chunker(config)
     return _learned_chunker(chunk_method, config)
