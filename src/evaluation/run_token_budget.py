@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 import tempfile
 from collections import Counter, defaultdict
@@ -821,7 +822,9 @@ def validate_budget_results(
                     )
 
 
-def run_token_budget_evaluation() -> dict[str, Any]:
+def run_token_budget_evaluation(
+    methods: list[str] | None = None,
+) -> dict[str, Any]:
     """Validation 데이터의 동일 토큰 예산 검색 평가를 실행한다."""
 
     config = load_config()
@@ -832,10 +835,30 @@ def run_token_budget_evaluation() -> dict[str, Any]:
 
     # 현재 인덱스 구축 및 검색 평가가 완료된 방법만 사용한다.
     # Fixed 크기 후보는 공통 설정에서 가져온다.
-    chunk_methods = [
+    default_methods = [
         *fixed_chunk_methods(config),
         "simple_rule",
     ]
+
+    supported_methods = [
+        *default_methods,
+        "simple_rule_date",
+        "learned_a0",
+    ]
+
+    chunk_methods = (
+        default_methods if methods is None else list(methods)
+    )
+
+    if not chunk_methods:
+        raise ValueError("평가할 청킹 방법이 없습니다.")
+
+    if len(chunk_methods) != len(set(chunk_methods)):
+        raise ValueError("중복된 청킹 방법이 있습니다.")
+
+    for method in chunk_methods:
+        if method not in supported_methods:
+            raise ValueError(f"지원하지 않는 청킹 방법: {method}")
 
     doc_formats = list(DOC_FORMATS)
 
@@ -1301,10 +1324,13 @@ def save_token_budget_results(
         staging_dir.rename(output_dir)
 
 
-def main() -> None:
+def main(methods: list[str] | None = None) -> None:
     """동일 토큰 예산 검색 평가를 실행하고 결과를 저장한다."""
 
-    result = run_token_budget_evaluation()
+    if methods is None:
+        result = run_token_budget_evaluation()
+    else:
+        result = run_token_budget_evaluation(methods)
 
     rows = result["rows"]
     summary = result["summary"]
@@ -1355,5 +1381,18 @@ def main() -> None:
     print(f"Output directory: {output_dir}")
 
 
+def parse_args():
+    parser = argparse.ArgumentParser(
+        description="동일 토큰 예산 기반 검색 평가"
+    )
+    parser.add_argument(
+        "--methods",
+        nargs="+",
+        default=None,
+        help="평가할 청킹 방법 목록",
+    )
+    return parser.parse_args()
+
+
 if __name__ == "__main__":
-    main()
+    main(parse_args().methods)
