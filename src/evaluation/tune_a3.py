@@ -8,8 +8,10 @@ A3는 새 모델 학습이 아니라 추론 설정 최적화다 (docs/project_co
     (Test·일반화 세트 결과를 본 뒤에는 설정을 바꾸지 않는다)
 
 처리:
+    0. 튜닝 전 val 문서 완전성 검사 (환자마다 서술형·표형 하나씩, 문서 ID 중복 없음, 본문·gold 문서 집합 일치).
+       하나라도 틀리면 평가·저장 없이 멈춘다
     1. val 문서마다 경계 확률을 한 번만 구해 캐시에 저장한다 (learned_chunker.predict_gap_probs)
-       캐시는 체크포인트·문서·설정이 같을 때만 재사용한다
+       캐시는 체크포인트·문서·설정·입력 구성·입력 코드가 같고, 문장 위치·확률 개수·확률 범위 검사를 통과할 때만 재사용한다
     2. configs/default.yaml boundary_model.a3_grid의 (임계값 × 최대 청크 크기) 조합마다
        learned_chunker.chunks_from_probs로 청크를 만들고 경계 지표를 잰다
        (evaluate_chunk_boundaries.boundary_scores / rx_scores, ambiguous 제외)
@@ -31,12 +33,14 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import statistics
 from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
 from src.chunking import learned_chunker as lc
+from src.chunking.sentence_splitter import split_sentence_spans
 from src.evaluation.evaluate_chunk_boundaries import boundary_scores, rx_scores
 from src.preprocess.make_boundary_labels import build_all_samples
 from src.preprocess.split_dataset import load_splits
@@ -60,10 +64,23 @@ def _checkpoint_hash(path: Path) -> str:
     return h.hexdigest()
 
 
+# 경계 모델 입력을 만드는 코드 (바뀌면 캐시를 다시 계산한다)
+INPUT_CODE_FILES = (
+    "src/models/boundary_inputs.py",
+    "src/chunking/sentence_splitter.py",
+    "src/chunking/simple_rule_chunker.py",
+    "src/chunking/learned_chunker.py",
+)
+
+
 def _cache_key(records: list[dict[str, Any]], config: dict[str, Any], ckpt_hash: str) -> str:
     bm = config["boundary_model"]
+    variant = lc.parse_variant(METHOD)
     payload = {
         "checkpoint": ckpt_hash,
+        "model_name": variant.model_name,
+        "features": vars(variant.features),
+        "input_code": {f: hashlib.sha256((PROJECT_ROOT / f).read_bytes()).hexdigest() for f in INPUT_CODE_FILES},
         "docs": {r["document_id"]: hashlib.sha256(r["text"].encode("utf-8")).hexdigest() for r in records},
         "sentence_splitter": config["chunking"]["sentence_splitter"],
         "context_sentences": bm["context_sentences"],
@@ -90,14 +107,79 @@ def load_or_compute_probs(records: list[dict[str, Any]], config: dict[str, Any],
     if cache_path.exists():
         cached = json.loads(cache_path.read_text(encoding="utf-8"))
         if cached.get("key") == key:
-            print(f"경계 확률 캐시 재사용: {cache_path}")
-            return cached["docs"]
+            errors = validate_probs(records, cached.get("docs", {}), config)
+            if not errors:
+                print(f"경계 확률 캐시 재사용: {cache_path}")
+                return cached["docs"]
+            print(f"경계 확률 캐시가 올바르지 않아 다시 계산합니다 ({len(errors)}건): {errors[0]}")
     print(f"경계 확률 계산: 문서 {len(records)}개 ({ckpt})")
     docs = compute_probs(records, lc.load_boundary_model(METHOD, config), config)
+    _raise_if(validate_probs(records, docs, config), "경계 확률")
     cache_path.parent.mkdir(parents=True, exist_ok=True)
     cache_path.write_text(json.dumps({"key": key, "checkpoint": str(ckpt), "docs": docs}, ensure_ascii=False),
                           encoding="utf-8")
     return docs
+
+
+def _raise_if(errors: list[str], where: str) -> None:
+    if errors:
+        raise ValueError(f"[{where}] 검증 실패 {len(errors)}건 (평가·저장 안 함): " + " / ".join(errors[:5]))
+
+
+def validate_val_documents(records: list[dict[str, Any]], record_spans: list[dict[str, Any]],
+                           val_ids: set[str]) -> list[str]:
+    """val 문서 완전성 검사 (#19 리뷰). 틀린 내용 목록을 돌려준다 (빈 목록 = 통과).
+
+    문서가 빠지면 지표 분모만 줄고 F1·보존율은 그대로 1.0이 나올 수 있어서, 튜닝 전에 막는다.
+    """
+    errors = []
+    for name, rows in (("본문", records), ("gold", record_spans)):
+        ids = [r["document_id"] for r in rows]
+        dup = sorted({d for d in ids if ids.count(d) > 1})
+        if dup:
+            errors.append(f"{name} 문서 ID 중복: {dup[:5]}")
+    formats: dict[str, list[str]] = defaultdict(list)
+    for r in records:
+        formats[r["patient_id"]].append(r["format"])
+    for pid in sorted(val_ids):
+        if sorted(formats.get(pid, [])) != sorted(FORMATS):
+            errors.append(f"{pid}: 문서 구성 {sorted(formats.get(pid, []))} (서술형·표형 하나씩이어야 함)")
+    rec_ids = {r["document_id"] for r in records}
+    gold_ids = {d["document_id"] for d in record_spans}
+    if rec_ids != gold_ids:
+        errors.append(f"본문과 gold 문서 집합이 다름: 본문에만 {sorted(rec_ids - gold_ids)[:5]}, "
+                      f"gold에만 {sorted(gold_ids - rec_ids)[:5]}")
+    return errors
+
+
+def validate_probs(records: list[dict[str, Any]], probs_by_doc: dict[str, Any], config: dict[str, Any]) -> list[str]:
+    """경계 확률(캐시 포함) 검사 (#19 리뷰). 틀린 내용 목록을 돌려준다 (빈 목록 = 통과).
+
+    - 문장 위치가 원문을 공통 문장 분리로 다시 나눈 결과와 같은지 (범위 밖·빈 목록도 여기서 걸린다)
+    - 확률 개수 = 문장 수 - 1
+    - 확률이 유한한 숫자이고 0~1 범위인지
+    """
+    backend = config["chunking"]["sentence_splitter"]
+    errors = []
+    for r in records:
+        doc = r["document_id"]
+        d = probs_by_doc.get(doc)
+        if not isinstance(d, dict):
+            errors.append(f"{doc}: 경계 확률 없음")
+            continue
+        expected = [list(x) for x in split_sentence_spans(r["text"], backend=backend)]
+        if d.get("spans") != expected:
+            errors.append(f"{doc}: 문장 위치가 원문 문장 분리 결과와 다름")
+            continue
+        probs = d.get("probs")
+        if not isinstance(probs, list) or len(probs) != max(len(expected) - 1, 0):
+            errors.append(f"{doc}: 확률 개수가 문장 수 - 1({max(len(expected) - 1, 0)})과 다름")
+            continue
+        bad = [p for p in probs if isinstance(p, bool) or not isinstance(p, (int, float))
+               or not math.isfinite(p) or not 0.0 <= p <= 1.0]
+        if bad:
+            errors.append(f"{doc}: 0~1 범위의 유한한 확률이 아닌 값 {bad[:3]}")
+    return errors
 
 
 def evaluate_setting(
@@ -185,6 +267,7 @@ def main() -> None:
     samples = [s for s in build_all_samples(PROJECT_ROOT / paths["records"], PROJECT_ROOT / paths["record_spans"],
                                             config["chunking"]["sentence_splitter"])
                if s["patient_id"] in val_ids]
+    _raise_if(validate_val_documents(records, record_spans, val_ids), "val 문서")
     print(f"val: 환자 {len(val_ids)}명, 문서 {len(records)}개, 문장 쌍 {len(samples)}개")
 
     out_dir = PROJECT_ROOT / paths["results_dir"] / "a3_tuning"

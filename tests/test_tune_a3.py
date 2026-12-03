@@ -140,3 +140,111 @@ def test_inference_settings_allow_no_cap():
     config = lc.load_config()
     bm = {**config["boundary_model"], "threshold": 0.3, "max_chunk_tokens": None}
     assert lc.get_inference_settings("learned_a3", {**config, "boundary_model": bm}) == (0.3, None)
+
+
+# ---------------------------------------------------------------------------
+# val 문서 완전성 검증 (#19 리뷰)
+# ---------------------------------------------------------------------------
+
+def _docs(pids=("P001", "P002")):
+    records = [{"document_id": f"{p}-{f}", "patient_id": p, "format": f, "text": TEXT}
+               for p in pids for f in ("narrative", "table")]
+    record_spans = [{"document_id": r["document_id"], "patient_id": r["patient_id"], "format": r["format"], "spans": []}
+                    for r in records]
+    return records, record_spans
+
+
+def test_val_documents_ok():
+    records, spans = _docs()
+    assert tune_a3.validate_val_documents(records, spans, {"P001", "P002"}) == []
+
+
+def test_val_documents_missing_table_document():
+    # 리뷰 재현: P002-table을 본문과 gold에서 모두 빼도 예전에는 F1 1.0이 나왔다
+    records, spans = _docs()
+    records = [r for r in records if r["document_id"] != "P002-table"]
+    spans = [d for d in spans if d["document_id"] != "P002-table"]
+    errors = tune_a3.validate_val_documents(records, spans, {"P001", "P002"})
+    assert any("P002" in e and "문서 구성" in e for e in errors)
+    with pytest.raises(ValueError, match="val 문서"):
+        tune_a3._raise_if(errors, "val 문서")
+
+
+def test_val_documents_missing_patient():
+    records, spans = _docs(("P001",))
+    errors = tune_a3.validate_val_documents(records, spans, {"P001", "P002"})
+    assert any(e.startswith("P002") for e in errors)
+
+
+def test_val_documents_duplicate_ids():
+    records, spans = _docs()
+    errors = tune_a3.validate_val_documents(records + [records[0]], spans, {"P001", "P002"})
+    assert any("본문 문서 ID 중복" in e for e in errors)
+    errors = tune_a3.validate_val_documents(records, spans + [spans[0]], {"P001", "P002"})
+    assert any("gold 문서 ID 중복" in e for e in errors)
+
+
+def test_val_documents_text_and_gold_mismatch():
+    records, spans = _docs()
+    errors = tune_a3.validate_val_documents(records, spans[:-1], {"P001", "P002"})
+    assert any("본문과 gold 문서 집합이 다름" in e for e in errors)
+
+
+# ---------------------------------------------------------------------------
+# 경계 확률 캐시 검증 (#19 리뷰)
+# ---------------------------------------------------------------------------
+
+def _cache_setup(tmp_path, monkeypatch, fake_probs=None):
+    config = lc.load_config()
+    config = {**config, "paths": {**config["paths"], "boundary_models_dir": str(tmp_path / "models")}}
+    ckpt = lc.checkpoint_dir("learned_a3", config)
+    ckpt.mkdir(parents=True)
+    (ckpt / "model.safetensors").write_bytes(b"v1")
+    records = [{"document_id": DOC, "patient_id": "P001", "format": "narrative", "text": TEXT}]
+    calls = []
+
+    class Fake:
+        def predict_proba(self, pairs):
+            calls.append(len(pairs))
+            return list(fake_probs) if fake_probs is not None else [0.5] * len(pairs)
+
+    monkeypatch.setattr(lc, "load_boundary_model", lambda method, cfg: Fake())
+    return config, records, calls, tmp_path / "val_probs.json"
+
+
+@pytest.mark.parametrize("corrupt", [
+    lambda d: d["probs"].__setitem__(0, float("nan")),     # NaN
+    lambda d: d["probs"].__setitem__(1, 1.5),              # 0~1 범위 밖
+    lambda d: d.update(spans=[], probs=[]),                # 비어 있지 않은 문서에 빈 spans·probs
+    lambda d: d["probs"].pop(),                            # 확률 개수 부족
+    lambda d: d["spans"].__setitem__(0, [-1, 5]),          # 원문 범위 밖 문장 위치
+])
+def test_corrupted_cache_is_recomputed(tmp_path, monkeypatch, corrupt):
+    config, records, calls, cache = _cache_setup(tmp_path, monkeypatch)
+    tune_a3.load_or_compute_probs(records, config, cache)
+    assert calls == [3]
+
+    data = json.loads(cache.read_text(encoding="utf-8"))
+    corrupt(data["docs"][DOC])
+    cache.write_text(json.dumps(data), encoding="utf-8")   # json은 NaN을 그대로 쓰고 읽는다
+
+    fixed = tune_a3.load_or_compute_probs(records, config, cache)
+    assert calls == [3, 3]                                  # 재사용하지 않고 다시 계산
+    assert fixed[DOC]["probs"] == [0.5, 0.5, 0.5]
+    assert tune_a3.validate_probs(records, fixed, config) == []
+
+
+def test_invalid_model_output_raises(tmp_path, monkeypatch):
+    config, records, _, cache = _cache_setup(tmp_path, monkeypatch, fake_probs=[0.5, float("nan"), 0.5])
+    with pytest.raises(ValueError, match="경계 확률"):
+        tune_a3.load_or_compute_probs(records, config, cache)
+    assert not cache.exists()                               # 잘못된 확률은 저장하지 않는다
+
+
+def test_cache_key_includes_input_features_and_code():
+    config = lc.load_config()
+    records = [{"document_id": DOC, "patient_id": "P001", "format": "narrative", "text": TEXT}]
+    key = tune_a3._cache_key(records, config, "ckpt")
+    other = {**config, "chunking": {**config["chunking"], "sentence_splitter": "kiwi"}}
+    assert tune_a3._cache_key(records, other, "ckpt") != key
+    assert all((tune_a3.PROJECT_ROOT / f).is_file() for f in tune_a3.INPUT_CODE_FILES)
