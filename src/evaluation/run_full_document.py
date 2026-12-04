@@ -224,8 +224,10 @@ def create_full_document_search_fn(
     return search_fn
 
 
-def run_full_document_evaluation() -> dict[str, Any]:
-    """Validation 데이터의 전체 문서 근거 확보 성능을 평가한다."""
+def run_full_document_evaluation(
+    split: str = "val",
+) -> dict[str, Any]:
+    """선택한 split의 전체 문서 근거 확보 성능을 평가한다."""
 
     from src.evaluation.run_evaluation import (
         CONFIG,
@@ -242,9 +244,13 @@ def run_full_document_evaluation() -> dict[str, Any]:
     )
     from src.preprocess.split_dataset import load_splits
 
-    # 현재 단계에서는 Validation만 평가한다.
-    # Test는 최종 실험 조건을 확정한 뒤 사용한다.
-    split = "val"
+    # 지원하는 평가 split인지 확인한다.
+    if split not in ("val", "test"):
+        raise ValueError(
+            f"지원하지 않는 split입니다: {split}"
+        )
+
+    split_label = "Validation" if split == "val" else "Test"
 
     # 공통 설정에 지정된 원본 문서를 불러온다.
     records_path = PROJECT_ROOT / CONFIG["paths"]["records"]
@@ -267,7 +273,7 @@ def run_full_document_evaluation() -> dict[str, Any]:
 
     if question_patient_ids != selected_patient_ids:
         raise ValueError(
-            "Validation 환자와 평가 질문의 환자 목록이 "
+            f"{split_label} 환자와 평가 질문의 환자 목록이 "
             "일치하지 않습니다."
         )
 
@@ -276,7 +282,7 @@ def run_full_document_evaluation() -> dict[str, Any]:
     if len(question_ids) != len(questions):
         raise ValueError("중복 평가 질문 ID가 있습니다.")
 
-    # Validation 환자의 원본 문서만 선택한다.
+    # 선택한 split 환자의 원본 문서만 선택한다.
     selected_records = [
         record
         for record in records
@@ -300,7 +306,7 @@ def run_full_document_evaluation() -> dict[str, Any]:
         or len(selected_records) != len(expected_document_keys)
     ):
         raise ValueError(
-            "Validation 환자의 문서 형식이 누락되거나 "
+            f"{split_label} 환자의 문서 형식이 누락되거나 "
             "중복되었습니다."
         )
 
@@ -586,10 +592,13 @@ def print_full_document_summary(
     print("Output directory:", results["output_dir"])
 
 
-def main():
-    """Full-document Validation 평가를 실행하고 저장한다."""
+def main(split: str = "val"):
+    """Full-document 평가를 실행하고 저장한다."""
 
-    results = run_full_document_evaluation()
+    if split == "val":
+        results = run_full_document_evaluation()
+    else:
+        results = run_full_document_evaluation(split=split)
 
     print_full_document_summary(results)
 
@@ -600,4 +609,18 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    import argparse
+
+    parser = argparse.ArgumentParser(
+        description="Full-document 검색 평가"
+    )
+
+    parser.add_argument(
+        "--split",
+        choices=["val", "test"],
+        default="val",
+        help="평가할 데이터 분할 (기본값: val)",
+    )
+
+    args = parser.parse_args()
+    main(split=args.split)

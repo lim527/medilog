@@ -2634,3 +2634,348 @@ def test_budget_main_does_not_save_on_evaluation_failure(
         "TOKEN BUDGET EVALUATION SAVED"
         not in captured.out
     )
+
+
+# ===== Test split 지원 검증 =====
+
+
+def test_budget_output_dir_by_split(
+    mock_budget_experiment,
+):
+    """Validation과 Test의 결과 저장 경로를 분리한다."""
+
+    data = mock_budget_experiment
+    config = data["config"]
+
+    val_dir = budget_eval.get_token_budget_output_dir(config)
+    test_dir = budget_eval.get_token_budget_output_dir(
+        config, split="test"
+    )
+
+    assert val_dir == data["output_dir"]
+    assert test_dir == val_dir.parent / "test"
+    assert val_dir != test_dir
+
+
+@pytest.mark.parametrize("split", ["all", "train", "invalid"])
+def test_budget_rejects_invalid_split(
+    mock_budget_experiment,
+    split,
+):
+    """지원하지 않는 split은 모델 로드 전에 거부한다."""
+
+    data = mock_budget_experiment
+
+    with pytest.raises(ValueError, match="지원하지 않는 split"):
+        budget_eval.get_token_budget_output_dir(
+            data["config"], split=split
+        )
+
+    with pytest.raises(ValueError, match="지원하지 않는 split"):
+        budget_eval.run_token_budget_evaluation(split=split)
+
+    assert data["calls"]["model"] == []
+    assert data["calls"]["index"] == []
+    assert data["calls"]["search"] == []
+
+
+def test_budget_test_split_rejects_existing_output(
+    mock_budget_experiment,
+):
+    """기존 Test 결과를 덮어쓰지 않는다."""
+
+    data = mock_budget_experiment
+    test_dir = data["output_dir"].parent / "test"
+
+    test_dir.mkdir(parents=True)
+
+    existing = test_dir / "existing.jsonl"
+    existing.write_bytes(b"existing test result")
+
+    with pytest.raises(FileExistsError):
+        budget_eval.run_token_budget_evaluation(split="test")
+
+    assert existing.read_bytes() == b"existing test result"
+
+    assert data["calls"]["model"] == []
+    assert data["calls"]["index"] == []
+    assert data["calls"]["search"] == []
+
+
+def test_budget_test_split_rejects_validation_questions(
+    monkeypatch,
+    mock_budget_experiment,
+):
+    """Test 평가에 Validation 질문이 섞이면 중단한다."""
+
+    data = mock_budget_experiment
+
+    def fake_load_evaluation_data(split):
+        assert split == "test"
+        return data["questions"], {}
+
+    monkeypatch.setattr(
+        budget_eval,
+        "load_evaluation_data",
+        fake_load_evaluation_data,
+    )
+
+    with pytest.raises(
+        ValueError,
+        match="환자 목록이 Test 분할과 다릅니다",
+    ):
+        budget_eval.run_token_budget_evaluation(split="test")
+
+    assert data["calls"]["model"] == []
+    assert data["calls"]["search"] == []
+
+
+def test_budget_test_split_preserves_validation_output(
+    monkeypatch,
+    mock_budget_experiment,
+):
+    """Test 실행 준비 시 기존 Validation 결과를 보호한다."""
+
+    data = mock_budget_experiment
+    val_dir = data["output_dir"]
+    test_dir = val_dir.parent / "test"
+
+    val_dir.mkdir(parents=True)
+
+    existing = val_dir / "existing.jsonl"
+    existing.write_bytes(b"existing validation result")
+
+    def fake_load_evaluation_data(split):
+        assert split == "test"
+        return [], {}
+
+    monkeypatch.setattr(
+        budget_eval,
+        "load_evaluation_data",
+        fake_load_evaluation_data,
+    )
+
+    # Validation 결과가 있어도 Test 실행 준비는 가능하다.
+    # 빈 질문 오류까지 도달하는지 확인한다.
+    with pytest.raises(
+        ValueError,
+        match="Test 평가 질문이 없습니다",
+    ):
+        budget_eval.run_token_budget_evaluation(split="test")
+
+    assert existing.read_bytes() == b"existing validation result"
+    assert not test_dir.exists()
+    assert data["calls"]["model"] == []
+
+
+def test_budget_main_passes_test_split(monkeypatch):
+    """main이 선택한 Test split과 청킹 방법을 전달한다."""
+
+    from unittest.mock import Mock
+
+    run_mock = Mock(
+        side_effect=RuntimeError("mock stop")
+    )
+
+    monkeypatch.setattr(
+        budget_eval,
+        "run_token_budget_evaluation",
+        run_mock,
+    )
+
+    with pytest.raises(RuntimeError, match="mock stop"):
+        budget_eval.main(
+            methods=["fixed_256"],
+            split="test",
+        )
+
+    run_mock.assert_called_once_with(
+        methods=["fixed_256"],
+        split="test",
+    )
+
+
+def test_budget_main_runs_and_saves_test_split(
+    monkeypatch,
+    mock_budget_experiment,
+    budget_evaluation_data,
+):
+    """Test 환자만 검색하고 별도 경로에 결과를 저장한다."""
+
+    import json
+
+    data = mock_budget_experiment
+
+    # 가상 Validation 질문을 가상 Test 질문으로 변환한다.
+    questions = deepcopy(data["questions"])
+    rx_spans = deepcopy(budget_evaluation_data["rx_spans"])
+
+    for question in questions:
+        question["qid"] = question["qid"].replace(
+            "P001", "P003"
+        )
+        question["patient_id"] = "P003"
+
+        for field in (
+            "required_evidence_spans",
+            "gold_evidence_spans",
+        ):
+            for span in question[field]:
+                span["document_id"] = span[
+                    "document_id"
+                ].replace("P001", "P003")
+
+    for spans in rx_spans.values():
+        for span in spans:
+            span["document_id"] = span[
+                "document_id"
+            ].replace("P001", "P003")
+
+    def fake_load_evaluation_data(split):
+        data["calls"]["split"].append(split)
+
+        assert split == "test"
+
+        return questions, rx_spans
+
+    def fake_create_search_fn(
+        model,
+        index,
+        chunks,
+        doc_format,
+    ):
+        assert index in data["methods"]
+        assert chunks is data["chunks_by_method"][index]
+
+        def search_fn(question, k):
+            # 정답 및 근거 정보의 검색 단계 유입을 차단한다.
+            assert set(question) == {
+                "question",
+                "patient_id",
+            }
+
+            assert question["patient_id"] == "P003"
+
+            candidates = [
+                chunk
+                for chunk in chunks
+                if chunk["patient_id"] == "P003"
+                and chunk["document_id"].endswith(
+                    f"-{doc_format}"
+                )
+            ]
+
+            assert k == len(candidates) == 5
+
+            data["calls"]["search"].append({
+                "chunk_method": index,
+                "doc_format": doc_format,
+                "question": deepcopy(question),
+                "k": k,
+            })
+
+            return [
+                {
+                    **deepcopy(chunk),
+                    "score": 1.0 - rank * 0.1,
+                }
+                for rank, chunk in enumerate(
+                    candidates, start=1
+                )
+            ]
+
+        return search_fn
+
+    monkeypatch.setattr(
+        budget_eval,
+        "load_evaluation_data",
+        fake_load_evaluation_data,
+    )
+
+    monkeypatch.setattr(
+        budget_eval,
+        "create_search_fn",
+        fake_create_search_fn,
+    )
+
+    # 기존 Validation 결과가 존재하는 상황을 재현한다.
+    val_dir = data["output_dir"]
+    val_dir.mkdir(parents=True)
+
+    existing = val_dir / "retrieval_results.jsonl"
+    existing.write_bytes(b"existing validation result")
+
+    test_dir = val_dir.parent / "test"
+
+    assert not test_dir.exists()
+
+    # 실제 평가 및 저장 로직을 Mock 검색과 연결한다.
+    budget_eval.main(split="test")
+
+    assert test_dir.is_dir()
+
+    rows = [
+        json.loads(line)
+        for line in (
+            test_dir / "retrieval_results.jsonl"
+        ).read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+
+    metadata = json.loads(
+        (test_dir / "metadata.json").read_text(
+            encoding="utf-8"
+        )
+    )
+
+    # Test 분할 및 결과 수 검증
+    assert metadata["split"] == "test"
+    assert metadata["patient_ids"] == ["P003"]
+    assert metadata["patient_count"] == 1
+    assert metadata["document_count"] == 2
+    assert metadata["question_count"] == 3
+    assert metadata["condition_count"] == 20
+    assert metadata["row_count"] == 60
+    assert metadata["search_count"] == 12
+    assert metadata["index_load_count"] == 2
+
+    assert len(rows) == 60
+
+    assert {row["qid"] for row in rows} == {
+        "P003-Q1",
+        "P003-Q2",
+        "P003-Q3",
+    }
+
+    assert all(
+        row["patient_id"] == "P003"
+        for row in rows
+    )
+
+    assert all(
+        chunk_id.startswith("P003-")
+        for row in rows
+        for chunk_id in row["retrieved_chunk_ids"]
+    )
+
+    keys = {
+        (
+            row["qid"],
+            row["chunk_method"],
+            row["doc_format"],
+            row["token_budget"],
+        )
+        for row in rows
+    }
+
+    assert len(keys) == 60
+
+    # 실제 호출 횟수 검증
+    assert data["calls"]["split"] == ["test"]
+    assert len(data["calls"]["model"]) == 1
+    assert len(data["calls"]["index"]) == 2
+    assert len(data["calls"]["search"]) == 12
+
+    # 기존 Validation 결과가 변경되지 않았는지 확인한다.
+    assert existing.read_bytes() == b"existing validation result"
+    assert list(val_dir.iterdir()) == [existing]

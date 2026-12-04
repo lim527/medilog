@@ -99,6 +99,15 @@ def _prepare_test_index(
     """인덱스 로딩 테스트에 필요한 임시 파일을 준비한다."""
 
     import json
+    from copy import deepcopy
+
+    # 실제 실험 설정과 테스트 설정을 분리한다.
+    config = deepcopy(run_evaluation.CONFIG)
+    config["retrieval"].pop("index_sources", None)
+
+    monkeypatch.setattr(
+        run_evaluation, "CONFIG", config
+    )
 
     monkeypatch.setattr(
         run_evaluation, "PROJECT_ROOT", tmp_path
@@ -763,3 +772,193 @@ def test_parse_args_rejects_invalid_split():
         run_evaluation.parse_args(
             ["--split", "invalid"]
         )
+
+
+# ===== 청킹 방법별 인덱스 참조 경로 검증 =====
+
+
+@pytest.mark.parametrize(
+    "chunk_method, source_name",
+    [
+        ("fixed_256", "legacy"),
+        ("simple_rule", "legacy"),
+        ("learned_a0", "current"),
+        ("simple_rule_date", "current"),
+    ],
+)
+def test_load_search_index_uses_configured_source(
+    monkeypatch,
+    tmp_path,
+    chunk_method,
+    source_name,
+):
+    """청킹 방법에 등록된 인덱스 경로를 사용한다."""
+
+    chunks = [
+        {"chunk_id": "C001", "text": "테스트 청크"},
+    ]
+
+    index_dir, _, mock_index, mock_read_index = (
+        _prepare_test_index(
+            monkeypatch,
+            tmp_path,
+            chunk_method,
+            chunks,
+            vector_count=1,
+        )
+    )
+
+    source_roots = {
+        "legacy": "legacy_results",
+        "current": "current_results",
+    }
+
+    run_evaluation.CONFIG["retrieval"]["index_sources"] = {
+        "source_roots": source_roots,
+        "method_sources": {
+            "fixed_256": "legacy",
+            "simple_rule": "legacy",
+            "learned_a0": "current",
+            "simple_rule_date": "current",
+        },
+    }
+
+    target_dir = (
+        tmp_path
+        / source_roots[source_name]
+        / "indexes"
+        / chunk_method
+        / "all"
+    )
+
+    target_dir.parent.mkdir(parents=True)
+
+    # 실제 인덱스가 아닌 테스트용 임시 파일만 이동한다.
+    index_dir.rename(target_dir)
+
+    fallback_mock = Mock(
+        side_effect=AssertionError(
+            "등록된 방법은 기본 경로를 사용하면 안 됩니다."
+        )
+    )
+
+    monkeypatch.setattr(
+        run_evaluation,
+        "get_index_root",
+        fallback_mock,
+    )
+
+    index, loaded_chunks = run_evaluation.load_search_index(
+        chunk_method
+    )
+
+    mock_read_index.assert_called_once_with(
+        str(target_dir / "index.faiss")
+    )
+
+    fallback_mock.assert_not_called()
+
+    assert index is mock_index
+    assert loaded_chunks == chunks
+
+
+def test_load_search_index_unmapped_method_fallback(
+    monkeypatch,
+    tmp_path,
+):
+    """별도 등록되지 않은 방법은 기존 경로를 사용한다."""
+
+    chunks = [
+        {"chunk_id": "C001", "text": "테스트 청크"},
+    ]
+
+    index_dir, _, mock_index, mock_read_index = (
+        _prepare_test_index(
+            monkeypatch,
+            tmp_path,
+            "fixed_128",
+            chunks,
+            vector_count=1,
+        )
+    )
+
+    run_evaluation.CONFIG["retrieval"]["index_sources"] = {
+        "source_roots": {
+            "legacy": "legacy_results",
+        },
+        "method_sources": {
+            "fixed_256": "legacy",
+        },
+    }
+
+    index, loaded_chunks = run_evaluation.load_search_index(
+        "fixed_128"
+    )
+
+    mock_read_index.assert_called_once_with(
+        str(index_dir / "index.faiss")
+    )
+
+    assert index is mock_index
+    assert loaded_chunks == chunks
+
+
+def test_load_search_index_rejects_unknown_source(
+    monkeypatch,
+    tmp_path,
+):
+    """등록되지 않은 참조 경로 이름을 거부한다."""
+
+    _, _, _, mock_read_index = _prepare_test_index(
+        monkeypatch,
+        tmp_path,
+        "fixed_256",
+        [{"chunk_id": "C001", "text": "테스트 청크"}],
+        vector_count=1,
+    )
+
+    run_evaluation.CONFIG["retrieval"]["index_sources"] = {
+        "source_roots": {
+            "legacy": "legacy_results",
+        },
+        "method_sources": {
+            "fixed_256": "unknown",
+        },
+    }
+
+    with pytest.raises(
+        ValueError,
+        match="등록되지 않은 인덱스 참조 경로",
+    ):
+        run_evaluation.load_search_index("fixed_256")
+
+    mock_read_index.assert_not_called()
+
+
+def test_load_search_index_rejects_missing_source_files(
+    monkeypatch,
+    tmp_path,
+):
+    """등록된 경로에 인덱스가 없으면 기존 경로로 우회하지 않는다."""
+
+    _, _, _, mock_read_index = _prepare_test_index(
+        monkeypatch,
+        tmp_path,
+        "fixed_256",
+        [{"chunk_id": "C001", "text": "테스트 청크"}],
+        vector_count=1,
+    )
+
+    run_evaluation.CONFIG["retrieval"]["index_sources"] = {
+        "source_roots": {
+            "legacy": "missing_results",
+        },
+        "method_sources": {
+            "fixed_256": "legacy",
+        },
+    }
+
+    with pytest.raises(FileNotFoundError):
+        run_evaluation.load_search_index("fixed_256")
+
+    mock_read_index.assert_not_called()

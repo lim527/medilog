@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 import tempfile
 from collections import Counter, defaultdict
@@ -53,8 +54,9 @@ from src.retrieval.token_budget import (
 )
 
 
-# 토큰 예산 선정 실험은 Validation에서만 수행한다.
+# 기본 평가 split은 Validation으로 유지한다.
 EVALUATION_SPLIT = "val"
+AVAILABLE_SPLITS = ("val", "test")
 
 # 기존 Top-K 결과와 구분되는 고유 키를 사용한다.
 RESULT_KEY_FIELDS = (
@@ -110,14 +112,20 @@ def validate_token_budget_config(
 
 def get_token_budget_output_dir(
     config: dict[str, Any],
+    split: str = EVALUATION_SPLIT,
 ) -> Path:
-    """Validation 토큰 예산 실험의 별도 저장 경로를 반환한다."""
+    """선택한 split의 토큰 예산 실험 저장 경로를 반환한다."""
+
+    if split not in AVAILABLE_SPLITS:
+        raise ValueError(
+            f"지원하지 않는 split입니다: {split}"
+        )
 
     return (
         PROJECT_ROOT
         / config["paths"]["experiment_results_dir"]
         / "token_budget"
-        / EVALUATION_SPLIT
+        / split
     )
 
 
@@ -821,8 +829,18 @@ def validate_budget_results(
                     )
 
 
-def run_token_budget_evaluation() -> dict[str, Any]:
-    """Validation 데이터의 동일 토큰 예산 검색 평가를 실행한다."""
+def run_token_budget_evaluation(
+    methods: list[str] | None = None,
+    split: str = EVALUATION_SPLIT,
+) -> dict[str, Any]:
+    """선택한 split의 동일 토큰 예산 검색 평가를 실행한다."""
+
+    if split not in AVAILABLE_SPLITS:
+        raise ValueError(
+            f"지원하지 않는 split입니다: {split}"
+        )
+
+    split_label = "Validation" if split == "val" else "Test"
 
     config = load_config()
 
@@ -832,14 +850,34 @@ def run_token_budget_evaluation() -> dict[str, Any]:
 
     # 현재 인덱스 구축 및 검색 평가가 완료된 방법만 사용한다.
     # Fixed 크기 후보는 공통 설정에서 가져온다.
-    chunk_methods = [
+    default_methods = [
         *fixed_chunk_methods(config),
         "simple_rule",
     ]
 
+    supported_methods = [
+        *default_methods,
+        "simple_rule_date",
+        "learned_a0",
+    ]
+
+    chunk_methods = (
+        default_methods if methods is None else list(methods)
+    )
+
+    if not chunk_methods:
+        raise ValueError("평가할 청킹 방법이 없습니다.")
+
+    if len(chunk_methods) != len(set(chunk_methods)):
+        raise ValueError("중복된 청킹 방법이 있습니다.")
+
+    for method in chunk_methods:
+        if method not in supported_methods:
+            raise ValueError(f"지원하지 않는 청킹 방법: {method}")
+
     doc_formats = list(DOC_FORMATS)
 
-    output_dir = get_token_budget_output_dir(config)
+    output_dir = get_token_budget_output_dir(config, split)
 
     # 기존 결과를 덮어쓰지 않는다.
     if output_dir.exists():
@@ -875,30 +913,30 @@ def run_token_budget_evaluation() -> dict[str, Any]:
         sorted(all_patient_ids),
     )
 
-    val_patient_ids = set(
-        splits[EVALUATION_SPLIT]
+    selected_patient_ids = set(
+        splits[split]
     )
 
-    if not val_patient_ids:
+    if not selected_patient_ids:
         raise ValueError(
-            "Validation 환자가 없습니다."
+            f"{split_label} 환자가 없습니다."
         )
 
-    # Validation 원본 문서의 구성과 중복 여부를 확인한다.
-    val_records = [
+    # 선택한 split의 원본 문서 구성과 중복 여부를 확인한다.
+    selected_records = [
         record for record in records
-        if record["patient_id"] in val_patient_ids
+        if record["patient_id"] in selected_patient_ids
     ]
 
     expected_document_ids = {
         f"{patient_id}-{doc_format}"
-        for patient_id in val_patient_ids
+        for patient_id in selected_patient_ids
         for doc_format in doc_formats
     }
 
     actual_document_ids = [
         record["document_id"]
-        for record in val_records
+        for record in selected_records
     ]
 
     if (
@@ -906,15 +944,15 @@ def run_token_budget_evaluation() -> dict[str, Any]:
         != len(set(actual_document_ids))
     ):
         raise ValueError(
-            "Validation 문서 ID가 중복되었습니다."
+            f"{split_label} 문서 ID가 중복되었습니다."
         )
 
     if set(actual_document_ids) != expected_document_ids:
         raise ValueError(
-            "Validation 환자별 문서 구성이 일치하지 않습니다."
+            f"{split_label} 환자별 문서 구성이 일치하지 않습니다."
         )
 
-    for record in val_records:
+    for record in selected_records:
 
         expected_id = (
             f"{record['patient_id']}-{record['format']}"
@@ -928,12 +966,12 @@ def run_token_budget_evaluation() -> dict[str, Any]:
 
     # 정답 및 근거 데이터는 평가 목적으로만 불러온다.
     questions, rx_spans = load_evaluation_data(
-        split=EVALUATION_SPLIT
+        split=split
     )
 
     if not questions:
         raise ValueError(
-            "Validation 평가 질문이 없습니다."
+            f"{split_label} 평가 질문이 없습니다."
         )
 
     question_patient_ids = {
@@ -941,9 +979,9 @@ def run_token_budget_evaluation() -> dict[str, Any]:
         for question in questions
     }
 
-    if question_patient_ids != val_patient_ids:
+    if question_patient_ids != selected_patient_ids:
         raise ValueError(
-            "평가 질문의 환자 목록이 Validation 분할과 다릅니다."
+            f"평가 질문의 환자 목록이 {split_label} 분할과 다릅니다."
         )
 
     question_ids = [
@@ -970,9 +1008,9 @@ def run_token_budget_evaluation() -> dict[str, Any]:
     )
 
     print("=== TOKEN BUDGET EVALUATION ===")
-    print(f"Split: {EVALUATION_SPLIT}")
-    print(f"Patients: {len(val_patient_ids)}")
-    print(f"Documents: {len(val_records)}")
+    print(f"Split: {split}")
+    print(f"Patients: {len(selected_patient_ids)}")
+    print(f"Documents: {len(selected_records)}")
     print(f"Questions: {len(questions)}")
     print(f"Methods: {chunk_methods}")
     print(f"Formats: {doc_formats}")
@@ -1007,9 +1045,9 @@ def run_token_budget_evaluation() -> dict[str, Any]:
             chunk_method,
         )
 
-        # 모든 Validation 환자와 문서 형식에
+        # 선택한 split의 모든 환자와 문서 형식에
         # 검색 가능한 청크가 존재하는지 확인한다.
-        for patient_id in val_patient_ids:
+        for patient_id in selected_patient_ids:
 
             for doc_format in doc_formats:
 
@@ -1137,7 +1175,7 @@ def run_token_budget_evaluation() -> dict[str, Any]:
     # 결과 재현 및 실험 조건 확인을 위한 메타데이터.
     metadata = {
         "experiment": "token_budget",
-        "split": EVALUATION_SPLIT,
+        "split": split,
         "dataset_hash": dataset_hash,
         "seed": config["seed"],
         "embedding_model": embedding_model,
@@ -1146,9 +1184,9 @@ def run_token_budget_evaluation() -> dict[str, Any]:
         "token_budget_policy": policy,
         "chunk_methods": chunk_methods,
         "doc_formats": doc_formats,
-        "patient_ids": sorted(val_patient_ids),
-        "patient_count": len(val_patient_ids),
-        "document_count": len(val_records),
+        "patient_ids": sorted(selected_patient_ids),
+        "patient_count": len(selected_patient_ids),
+        "document_count": len(selected_records),
         "question_count": len(questions),
         "condition_count": len(summary),
         "row_count": len(all_rows),
@@ -1301,10 +1339,22 @@ def save_token_budget_results(
         staging_dir.rename(output_dir)
 
 
-def main() -> None:
+def main(
+    methods: list[str] | None = None,
+    split: str = EVALUATION_SPLIT,
+) -> None:
     """동일 토큰 예산 검색 평가를 실행하고 결과를 저장한다."""
 
-    result = run_token_budget_evaluation()
+    if split == EVALUATION_SPLIT:
+        if methods is None:
+            result = run_token_budget_evaluation()
+        else:
+            result = run_token_budget_evaluation(methods)
+    else:
+        result = run_token_budget_evaluation(
+            methods=methods,
+            split=split,
+        )
 
     rows = result["rows"]
     summary = result["summary"]
@@ -1355,5 +1405,28 @@ def main() -> None:
     print(f"Output directory: {output_dir}")
 
 
+def parse_args():
+    parser = argparse.ArgumentParser(
+        description="동일 토큰 예산 기반 검색 평가"
+    )
+    parser.add_argument(
+        "--methods",
+        nargs="+",
+        default=None,
+        help="평가할 청킹 방법 목록",
+    )
+    parser.add_argument(
+        "--split",
+        choices=AVAILABLE_SPLITS,
+        default=EVALUATION_SPLIT,
+        help="평가할 환자 데이터 분할 (기본값: val)",
+    )
+    return parser.parse_args()
+
+
 if __name__ == "__main__":
-    main()
+    args = parse_args()
+    main(
+        methods=args.methods,
+        split=args.split,
+    )
