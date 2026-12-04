@@ -188,6 +188,31 @@ rag_comparison_final:
     - {id: learned_a0_b256, method: learned_a0, selection: token_budget, token_budget: 256}
     - {id: simple_rule_date_b256, method: simple_rule_date, selection: token_budget, token_budget: 256}
 
+# ===== RAG 비교 실험 통계 분석 (보조 정규화 지표 + 환자 단위 paired bootstrap) =====
+# 팀 합의 (2026-12-04): Test 평가 전에 규칙을 고정하고, Test 결과를 본 뒤에는 바꾸지 않는다.
+# - 공식 Strict 지표는 그대로 두고 결론도 Strict 기준으로 낸다. 보조 정규화 지표는 따로 보고한다.
+# - 95% 신뢰구간이 0을 포함하면 "유의한 차이를 확인하지 못함"으로 해석한다 (동등성 증명이 아님).
+# - 시드는 공통 seed(42)를 쓴다.
+rag_statistics:
+  output_subdir: rag_statistics
+  n_resamples: 10000
+  confidence_level: 0.95
+  # 차이 = condition - reference (양수면 condition이 높음)
+  comparisons:
+    # 동일 K=3: Fixed256 K3 대비
+    - {condition: simple_rule_k3, reference: fixed_256_k3}
+    - {condition: learned_a0_k3, reference: fixed_256_k3}
+    - {condition: simple_rule_date_k3, reference: fixed_256_k3}
+    # 동일 토큰 예산 B=256: Fixed256 B256 대비
+    - {condition: simple_rule_b256, reference: fixed_256_b256}
+    - {condition: learned_a0_b256, reference: fixed_256_b256}
+    - {condition: simple_rule_date_b256, reference: fixed_256_b256}
+    # 전체 문서 대비 (토큰을 줄이고도 정확도가 유지되는지)
+    - {condition: fixed_256_b256, reference: full_document}
+    - {condition: simple_rule_b256, reference: full_document}
+    - {condition: learned_a0_b256, reference: full_document}
+    - {condition: simple_rule_date_b256, reference: full_document}
+
 # ===== 경계 분류 모델 설정 (A안: KLUE-RoBERTa 경계 분류) =====
 # A안 확정(2026-11-18, docs/project_context.md 2장)
 boundary_model:

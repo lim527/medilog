@@ -34,6 +34,8 @@ _FREQ_WORDS = {"qd": 1, "od": 1, "bid": 2, "tid": 3, "qid": 4, "아침저녁으�
 _KO_NUM = {"한": 1, "두": 2, "세": 3, "네": 4}
 _FREQ_RE = re.compile(r"(?:1일|하루)에? ?(\d+|한|두|세|네) ?(?:회|번)")
 _FREQ_CANON_RE = re.compile(r"(\d+)회/일")  # 이미 정규화된 값도 다시 받는다 (정답·예측 양쪽 정규화용)
+# 기간이 생략된 복용 횟수: "1회", "1번", "한 번" (보조 정규화 지표 전용, normalize_frequency_period_omitted)
+_FREQ_NO_PERIOD_RE = re.compile(r"(\d+|한|두|세|네) ?(?:회|번)")
 
 
 def normalize_text(text: str) -> str:
@@ -103,6 +105,24 @@ def normalize_frequency(freq_str: str) -> str:
     raise ValueError(f"복용 횟수 표현을 해석할 수 없음: {freq_str!r}")
 
 
+def normalize_frequency_period_omitted(freq_str: str) -> str:
+    """기간이 생략된 복용 횟수 표현을 'N회/일' 형식으로 바꾼다 (보조 정규화 지표 전용).
+
+    입력: "1회", "1번", "한 번", "2 회" 등 "하루"/"1일"이 빠진 횟수 표현
+    출력: "1회/일" 형식의 문자열
+
+    주의: 기간이 없으므로 "하루"를 묻는 질문의 답일 때만 의미가 있다.
+    공식 채점(normalize_frequency)에는 쓰지 않고, 질문 문맥을 고려한 보조 지표에서만 쓴다
+    (팀 합의 2026-12-04: 하루 복용 횟수를 묻는 질문에서만 기간이 생략된 n회/n번을 인정).
+    """
+    s = re.sub(r"\s+", " ", unicodedata.normalize("NFKC", freq_str)).strip()
+    m = _FREQ_NO_PERIOD_RE.fullmatch(s)
+    if not m:
+        raise ValueError(f"기간이 생략된 복용 횟수 표현이 아님: {freq_str!r}")
+    n = m.group(1)
+    return f"{int(n) if n.isdigit() else _KO_NUM[n]}회/일"
+
+
 
 if __name__ == "__main__":
     # 자체 검사: python -m src.preprocess.normalize
@@ -135,6 +155,15 @@ if __name__ == "__main__":
     for bad in [(normalize_frequency, "가끔"), (normalize_dose_unit, "5알"), (normalize_date, "2026년 2월 30일")]:
         try:
             bad[0](bad[1])
+            raise AssertionError(bad)
+        except ValueError:
+            pass
+    # 보조 정규화: 기간이 생략된 횟수 (하루 복용 횟수 질문 전용)
+    for x, want in [("1회", "1회/일"), ("1번", "1회/일"), ("한 번", "1회/일"), ("두번", "2회/일"), ("3 회", "3회/일")]:
+        assert normalize_frequency_period_omitted(x) == want, x
+    for bad in ["하루 1회", "주 1회", "1정", "가끔"]:
+        try:
+            normalize_frequency_period_omitted(bad)
             raise AssertionError(bad)
         except ValueError:
             pass
