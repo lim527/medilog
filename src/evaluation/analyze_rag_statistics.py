@@ -6,20 +6,27 @@ RAG 비교 실험 통계 분석: 보조 정규화 지표 + 환자 단위 paired 
 
 팀 합의 (2026-12-04, Test 평가 전에 고정)
 1. 공식 Strict 지표(answer_correct)는 그대로 두고, 결론도 Strict 기준으로 낸다.
-2. 보조 정규화 지표(auxiliary_accuracy): "하루" 복용 횟수를 묻는 질문에서만
+2. 보조 정규화 지표(auxiliary_accuracy): 하루 복용 횟수를 묻는 질문에서만
    기간이 생략된 "n회/n번"을 정답 "n회/일"과 같은 것으로 인정한다.
+   - 대상 질문: question_type이 frequency이고, 질문이 "하루"/"1일" 기준 횟수를 묻고
+     (다른 기간 표현 없음), 정답이 "N회/일"인 질문.
    - 공식 채점이 이미 정답(exact)이면 그대로 정답.
-   - 공식 채점이 오답(wrong)이고, 답변에 공식 채점이 찾은 횟수 표현이 하나도 없으며,
-     기간이 생략된 횟수 표현이 모두 정답과 같은 값일 때만 정답으로 바꾼다.
-   - 숫자가 다르거나, 주·개월·시간 같은 다른 기간이 있거나, "모름"으로 답한 경우는 그대로 오답.
+   - 공식 채점이 오답(wrong)이고, 답변 전체가 허용된 긍정형 문장 하나
+     (예: "1회", "1번", "한 번", "1회 복용합니다", "암로디핀은 1번 드세요")이며,
+     그 횟수가 정답과 같을 때만 정답으로 바꾼다 (화이트리스트 방식).
+   - 다른 기간("1회/주", "3일마다"), 부정("아닙니다", "마세요"), 추정("추정됩니다"),
+     부호("-1회"), 복수 횟수("1번 또는 2번"), 모름 답변은 모두 오답 그대로 둔다.
    - 관계 서술 답변(contains)은 공식 기준 그대로 둔다.
    - 정규화는 normalize.py의 normalize_frequency_period_omitted만 쓴다 (CLAUDE.md 규칙).
-3. 통계: 환자 단위 paired bootstrap (공통 seed, 10,000회, 95% 백분위 신뢰구간).
+3. 통계: 환자 단위 paired bootstrap (공통 seed, 10,000회, 백분위 신뢰구간).
    - 같은 환자의 질문은 서로 독립이 아니므로 환자를 복원추출하고, 뽑힌 환자의 질문은 모두 포함한다.
    - 모든 조건이 같은 질문을 쓰므로 두 조건의 차이를 같은 재표본에서 계산한다 (paired).
    - 차이 = condition - reference. 신뢰구간이 0을 포함하면 "유의한 차이를 확인하지 못함"으로
      해석한다 (두 조건이 같다는 증명이 아님).
    - 범위: 서술형(narrative), 표형(table), 통합(combined: 두 형식의 답변을 환자별로 합침).
+4. 최종 Test(final)는 사전에 확정한 9조건 x 2형식 x Test 질문 전체가 정확히 있어야 하고,
+   사전에 확정한 비교 10쌍이 모두 계산되어야 한다 (건너뛰기 불가).
+   Validation(base, additional)은 실험별 설정 조건만 확인하고, 없는 조건의 비교는 건너뛴다.
 
 실행 예
     # 최종 Test (분담 답변 병합 + 공식 평가 이후)
@@ -35,7 +42,7 @@ import hashlib
 import json
 import re
 import unicodedata
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
 
@@ -55,39 +62,72 @@ EXPERIMENT_KEYS = {
     "final": "rag_comparison_final",
 }
 
-DOC_FORMATS = ("narrative", "table")
 SCOPES = ("narrative", "table", "combined")
 METRICS = ("strict_accuracy", "auxiliary_accuracy", "relation_complete")
+VALID_ANSWER_MATCHES = {"exact", "contains", "wrong"}
+
+# 최종 Test에서 사전에 확정한 비교 쌍 (2026-12-04 합의). config가 바뀌어도 여기와 같아야 한다.
+FINAL_COMPARISONS = (
+    ("simple_rule_k3", "fixed_256_k3"),
+    ("learned_a0_k3", "fixed_256_k3"),
+    ("simple_rule_date_k3", "fixed_256_k3"),
+    ("simple_rule_b256", "fixed_256_b256"),
+    ("learned_a0_b256", "fixed_256_b256"),
+    ("simple_rule_date_b256", "fixed_256_b256"),
+    ("fixed_256_b256", "full_document"),
+    ("simple_rule_b256", "full_document"),
+    ("learned_a0_b256", "full_document"),
+    ("simple_rule_date_b256", "full_document"),
+)
+FINAL_DOC_FORMATS = ("narrative", "table")
 
 NOT_SIGNIFICANT = "유의한 차이를 확인하지 못함"
 SIGNIFICANT_HIGHER = "condition이 유의하게 높음"
 SIGNIFICANT_LOWER = "condition이 유의하게 낮음"
-
-# 기간이 생략된 횟수 표현 "찾기" 정규식 (정규화는 normalize.py가 한다).
-# "1회 용량", "한 번에", "회당", "2번째"처럼 횟수가 아닌 표현은 제외한다.
-_FREQ_NO_PERIOD_FIND = re.compile(
-    r"(?<![\d./])(?:\d+|한|두|세|네) ?(?:회|번)"
-    r"(?! ?(?:째|차|용량|분량|에|당))"
-)
-# 하루가 아닌 다른 기간이 답변에 있으면 보조 정규화를 적용하지 않는다.
-_OTHER_PERIOD_FIND = re.compile(
-    r"일주일|매주|주 ?\d|\d+ ?주|격일|이틀|개월|매월|한 ?달|\d+ ?시간|시간마다"
-)
-_DAILY_CANON = re.compile(r"\d+회/일")
 
 
 # ---------------------------------------------------------------------------
 # 보조 정규화 지표
 # ---------------------------------------------------------------------------
 
-def daily_frequency_gold(question: dict[str, Any]) -> str | None:
-    """하루 복용 횟수를 묻는 질문이면 정규화된 정답("N회/일")을, 아니면 None을 돌려준다.
+# 질문이 하루 기준 횟수를 묻는지
+_DAILY_QUESTION = re.compile(r"하루|1 ?일 ?(?:에 ?)?몇|1 ?일 ?(?:복용 ?)?횟수|일일")
+# 하루가 아닌 다른 기간 (질문·답변 공통)
+_OTHER_PERIOD = re.compile(
+    r"일주일|주일|매주|주에|주 ?\d|\d+ ?주|격일|이틀|사흘|\d+ ?일 ?(?:마다|간|에 ?한)|마다"
+    r"|개월|매월|한 ?달|달에|\d+ ?년|매년|\d+ ?시간|시간마다"
+)
+_DAILY_CANON = re.compile(r"\d+회/일")
 
-    조건: question_type == "frequency", 질문에 "하루"가 있음, 정답이 "N회/일" (필요시 제외).
-    """
+# 보조 인정 답변 화이트리스트: 답변 "전체"가 이 형태여야 한다.
+#   [대상 + 은/는/을/를] 횟수 [씩] [허용된 서술어] [. 또는 !]
+_AUX_ANSWER = re.compile(
+    r"(?:[가-힣A-Za-z0-9() ]{1,40}?(?:은|는|을|를) )?"
+    r"(?P<count>[1-9]\d*|한|두|세|네) ?(?:회|번)"
+    r"(?: ?씩)?"
+    r"(?: ?(?:복용(?:합니다|하세요|해요|하시면 됩니다|하시면 돼요)"
+    r"|드세요|드십니다|드시면 됩니다|드시면 돼요|드셔요"
+    r"|먹어요|먹습니다|먹으면 됩니다|먹으면 돼요"
+    r"|입니다|이에요|예요))?"
+    r" ?[.!]?"
+)
+# 화이트리스트를 통과해도 이런 표현이 있으면 인정하지 않는다 (부정·추정·불확실·부호·범위).
+_BLOCKED = re.compile(
+    r"아니|않|말|마세요|못|없|추정|아마|같아|같습|듯|확인|모르|또는|혹은|이나|부터|까지"
+    r"|[/~+\-]"
+)
+
+
+def _clean(text: str) -> str:
+    return re.sub(r"\s+", " ", unicodedata.normalize("NFKC", text)).strip()
+
+
+def daily_frequency_gold(question: dict[str, Any]) -> str | None:
+    """하루 복용 횟수를 묻는 질문이면 정규화된 정답("N회/일")을, 아니면 None을 돌려준다."""
     if question["question_type"] != "frequency":
         return None
-    if "하루" not in unicodedata.normalize("NFKC", question["question"]):
+    text = _clean(question["question"])
+    if not _DAILY_QUESTION.search(text) or _OTHER_PERIOD.search(text):
         return None
     try:
         gold = normalize_frequency(question["answer"])
@@ -106,6 +146,8 @@ def auxiliary_match(
     official_match: 공식 채점 결과 ("exact" / "contains" / "wrong")
     rescued: 공식 기준 오답이었지만 보조 정규화로 정답이 된 경우 True
     """
+    if official_match not in VALID_ANSWER_MATCHES:
+        raise ValueError(f"알 수 없는 공식 판정 값: {official_match!r}")
     if official_match == "exact":
         return True, False
     if official_match != "wrong":
@@ -115,32 +157,55 @@ def auxiliary_match(
     if gold is None:
         return False, False
 
-    text = unicodedata.normalize("NFKC", generated_answer)
-    got = extract_answer_fields(text)
+    text = _clean(generated_answer)
+    if _BLOCKED.search(text) or _OTHER_PERIOD.search(text):
+        return False, False
 
-    # 공식 채점이 찾은 횟수 표현이 있으면(예: "하루 2번") 공식 판정을 그대로 따른다.
+    got = extract_answer_fields(text)
+    # 공식 채점이 찾은 횟수 표현이 있거나(예: "하루 2번") 모름 답변이면 공식 판정을 따른다.
     if got["freq"] or got["status"] == UNKNOWN:
         return False, False
-    if _OTHER_PERIOD_FIND.search(text):
+
+    m = _AUX_ANSWER.fullmatch(text)
+    if m is None:
         return False, False
 
-    values = []
-    for m in _FREQ_NO_PERIOD_FIND.finditer(text):
-        try:
-            values.append(normalize_frequency_period_omitted(m.group()))
-        except ValueError:
-            pass
-
-    if values and set(values) == {gold}:
+    value = normalize_frequency_period_omitted(f"{m.group('count')}회")
+    if value == gold:
         return True, True
     return False, False
+
+
+# ---------------------------------------------------------------------------
+# 입력 검증
+# ---------------------------------------------------------------------------
+
+def _is_binary(value: Any) -> bool:
+    """0/1 이진 값인지 (bool, 정수 0/1, 실수 0.0/1.0만 허용)."""
+    if isinstance(value, bool):
+        return True
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return value in (0, 1)
+    return False
+
+
+def index_questions(questions: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """질문 ID 유일성을 확인하고 qid -> 질문 사전을 만든다."""
+    counts = Counter(q["qid"] for q in questions)
+    duplicated = sorted(q for q, n in counts.items() if n > 1)
+    if duplicated:
+        raise ValueError(f"질문 파일에 중복 QID가 있습니다: {duplicated[:5]}")
+    return {q["qid"]: q for q in questions}
 
 
 def build_analysis_rows(
     combined_rows: list[dict[str, Any]],
     questions_by_id: dict[str, dict[str, Any]],
+    expected_doc_format: str,
+    allowed_conditions: set[str],
+    experiment: str,
 ) -> list[dict[str, Any]]:
-    """공식 평가 결과 행에 보조 정규화 결과를 붙여 분석용 행을 만든다."""
+    """평가 결과 파일 하나(실험 x 문서 형식)의 행을 검증하고 보조 정규화 결과를 붙인다."""
     required = (
         "qid", "patient_id", "condition_id", "doc_format",
         "generated_answer", "answer_match", "answer_correct",
@@ -149,27 +214,45 @@ def build_analysis_rows(
     rows = []
 
     for i, row in enumerate(combined_rows):
+        where = f"{experiment}/{expected_doc_format} {i}번째 행"
         missing = [k for k in required if k not in row]
         if missing:
-            raise ValueError(f"{i}번째 평가 결과에 필드가 없습니다: {missing}")
+            raise ValueError(f"{where}: 필드가 없습니다 {missing}")
+
+        if row["doc_format"] != expected_doc_format:
+            raise ValueError(
+                f"{where}: 문서 형식이 입력 파일과 다릅니다 "
+                f"({row['doc_format']!r} != {expected_doc_format!r})"
+            )
+        if row["condition_id"] not in allowed_conditions:
+            raise ValueError(f"{where}: 설정에 없는 실험 조건 {row['condition_id']!r}")
+        if row["answer_match"] not in VALID_ANSWER_MATCHES:
+            raise ValueError(f"{where}: 알 수 없는 판정 값 {row['answer_match']!r}")
+        if not _is_binary(row["answer_correct"]):
+            raise ValueError(f"{where}: answer_correct가 0/1이 아닙니다 {row['answer_correct']!r}")
+        if not _is_binary(row["relation_complete"]):
+            raise ValueError(
+                f"{where}: relation_complete가 0/1이 아닙니다 {row['relation_complete']!r}"
+            )
+        if not isinstance(row["generated_answer"], str):
+            raise ValueError(f"{where}: 생성 답변이 문자열이 아닙니다")
 
         question = questions_by_id.get(row["qid"])
         if question is None:
-            raise ValueError(f"질문 파일에 없는 qid: {row['qid']}")
+            raise ValueError(f"{where}: 분석 대상 질문이 아닌 qid {row['qid']!r}")
         if question["patient_id"] != row["patient_id"]:
-            raise ValueError(f"환자 ID 불일치: {row['qid']}")
-        if row["relation_complete"] is None:
-            raise ValueError(f"관계 완전성 값이 없습니다: {row['qid']}")
+            raise ValueError(f"{where}: 환자 ID 불일치 {row['qid']}")
 
         strict = int(row["answer_correct"])
         if strict != int(row["answer_match"] == "exact"):
-            raise ValueError(f"공식 정답 여부와 판정이 다릅니다: {row['qid']}")
+            raise ValueError(f"{where}: 공식 정답 여부와 판정이 다릅니다 {row['qid']}")
 
         aux, rescued = auxiliary_match(
             row["generated_answer"], question, row["answer_match"],
         )
 
         rows.append({
+            "experiment": experiment,
             "qid": row["qid"],
             "patient_id": row["patient_id"],
             "condition_id": row["condition_id"],
@@ -182,40 +265,78 @@ def build_analysis_rows(
             "strict_accuracy": strict,
             "auxiliary_accuracy": int(aux),
             "rescued": int(rescued),
-            "relation_complete": float(row["relation_complete"]),
+            "relation_complete": int(row["relation_complete"]),
         })
 
     return rows
 
 
-def validate_analysis_rows(rows: list[dict[str, Any]]) -> None:
-    """모든 조건·형식이 같은 질문 집합을 빠짐없이, 중복 없이 갖고 있는지 확인한다."""
-    if not rows:
-        raise ValueError("분석할 평가 결과가 없습니다.")
+def validate_expected_rows(
+    rows: list[dict[str, Any]],
+    expected_qids: set[str],
+    conditions: set[str],
+    doc_formats: set[str],
+    label: str,
+) -> None:
+    """결과 키(조건, 형식, 질문)가 기대 집합과 정확히 같은지 확인한다 (중복·누락·추가 불가)."""
+    if not expected_qids:
+        raise ValueError(f"{label}: 기대 질문이 없습니다.")
 
+    keys = [(r["condition_id"], r["doc_format"], r["qid"]) for r in rows]
+    counts = Counter(keys)
+    duplicated = [k for k, n in counts.items() if n > 1]
+    if duplicated:
+        raise ValueError(f"{label}: 중복 결과 키 {duplicated[:5]}")
+
+    expected = {
+        (c, f, q) for c in conditions for f in doc_formats for q in expected_qids
+    }
+    actual = set(keys)
+    missing = sorted(expected - actual)
+    unexpected = sorted(actual - expected)
+    if missing:
+        raise ValueError(f"{label}: 누락된 결과 키 {len(missing)}개 (예: {missing[:3]})")
+    if unexpected:
+        raise ValueError(
+            f"{label}: 예상하지 않은 결과 키 {len(unexpected)}개 (예: {unexpected[:3]})"
+        )
+
+
+def validate_comparisons(comparisons: list[dict[str, str]]) -> list[tuple[str, str]]:
+    """비교 설정 검증: 형식, 자기 자신 비교, 중복(순서를 바꾼 쌍 포함)을 막는다."""
+    pairs = []
     seen = set()
-    qids_by_group: dict[tuple, set] = defaultdict(set)
-
-    for r in rows:
-        key = (r["condition_id"], r["doc_format"], r["qid"])
+    for comp in comparisons:
+        if set(comp) != {"condition", "reference"}:
+            raise ValueError(f"비교 설정 형식이 잘못되었습니다: {comp}")
+        condition, reference = comp["condition"], comp["reference"]
+        if condition == reference:
+            raise ValueError(f"같은 조건끼리 비교할 수 없습니다: {condition}")
+        key = frozenset((condition, reference))
         if key in seen:
-            raise ValueError(f"중복 평가 결과: {key}")
+            raise ValueError(f"중복된 비교 쌍입니다: {condition} vs {reference}")
         seen.add(key)
-        qids_by_group[(r["condition_id"], r["doc_format"])].add(r["qid"])
+        pairs.append((condition, reference))
+    if not pairs:
+        raise ValueError("비교 설정이 비어 있습니다.")
+    return pairs
 
-    reference = None
-    for group, qids in sorted(qids_by_group.items()):
-        if reference is None:
-            reference = qids
-        elif qids != reference:
-            raise ValueError(f"조건별 질문 집합이 다릅니다: {group}")
 
-    conditions = {c for c, _ in qids_by_group}
-    formats = {f for _, f in qids_by_group}
-    for c in conditions:
-        for f in formats:
-            if (c, f) not in qids_by_group:
-                raise ValueError(f"문서 형식별 결과가 없습니다: {c}, {f}")
+def validate_final_settings(
+    pairs: list[tuple[str, str]],
+    conditions: set[str],
+    doc_formats: set[str],
+) -> None:
+    """최종 Test가 사전에 합의한 조건·형식·비교 쌍을 그대로 쓰는지 확인한다."""
+    if list(pairs) != list(FINAL_COMPARISONS):
+        raise ValueError("최종 Test 비교 쌍이 사전에 합의한 10쌍과 다릅니다.")
+    needed = {c for pair in FINAL_COMPARISONS for c in pair}
+    if conditions != needed:
+        raise ValueError(
+            f"최종 Test 조건이 사전에 합의한 9조건과 다릅니다: {sorted(conditions ^ needed)}"
+        )
+    if doc_formats != set(FINAL_DOC_FORMATS):
+        raise ValueError(f"최종 Test 문서 형식이 다릅니다: {sorted(doc_formats)}")
 
 
 # ---------------------------------------------------------------------------
@@ -240,7 +361,9 @@ def summarize_conditions(rows: list[dict[str, Any]]) -> dict[str, Any]:
             condition: {
                 "n": len(rs),
                 "n_patients": len({r["patient_id"] for r in rs}),
+                "strict_correct": sum(r["strict_accuracy"] for r in rs),
                 "strict_accuracy": float(np.mean([r["strict_accuracy"] for r in rs])),
+                "auxiliary_correct": sum(r["auxiliary_accuracy"] for r in rs),
                 "auxiliary_accuracy": float(np.mean([r["auxiliary_accuracy"] for r in rs])),
                 "rescued_count": sum(r["rescued"] for r in rs),
                 "relation_complete": float(np.mean([r["relation_complete"] for r in rs])),
@@ -273,6 +396,11 @@ def interpret_interval(lower: float, upper: float) -> str:
     if upper < 0:
         return SIGNIFICANT_LOWER
     return NOT_SIGNIFICANT
+
+
+def confidence_label(confidence_level: float) -> str:
+    """신뢰수준 표기 (0.95 -> '95%')."""
+    return f"{confidence_level * 100:g}%"
 
 
 def paired_bootstrap(
@@ -318,6 +446,7 @@ def paired_bootstrap(
         "condition_value": float(a.sum() / total),
         "reference_value": float(b.sum() / total),
         "difference": float(a.sum() / total - b.sum() / total),
+        "confidence_level": confidence_level,
         "ci_lower": float(lower),
         "ci_upper": float(upper),
         "interpretation": interpret_interval(float(lower), float(upper)),
@@ -328,25 +457,35 @@ def paired_bootstrap(
 
 def run_comparisons(
     rows: list[dict[str, Any]],
-    comparisons: list[dict[str, str]],
+    pairs: list[tuple[str, str]],
     n_resamples: int,
     confidence_level: float,
     seed: int,
 ) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
-    """설정된 비교 쌍을 범위·지표별로 계산한다. 결과가 없는 조건이 들어간 비교는 건너뛴다."""
+    """비교 쌍을 범위·지표별로 계산한다. 결과가 없는 조건이 들어간 비교는 건너뛴다.
+
+    함수 계약: rows는 validate_expected_rows를 통과한 행이어야 한다.
+    추가로, 비교하는 두 조건의 (환자, 형식, 질문) 집합이 범위마다 같은지 다시 확인한다.
+    """
     available = {r["condition_id"] for r in rows}
     results, skipped = [], []
 
-    for comp in comparisons:
-        condition, reference = comp["condition"], comp["reference"]
-        if condition == reference:
-            raise ValueError(f"같은 조건끼리 비교할 수 없습니다: {condition}")
+    for condition, reference in pairs:
         if condition not in available or reference not in available:
             skipped.append({"condition": condition, "reference": reference})
             continue
 
         for scope in SCOPES:
             scope_rows = _scope_rows(rows, scope)
+            keys_c = {(r["patient_id"], r["doc_format"], r["qid"])
+                      for r in scope_rows if r["condition_id"] == condition}
+            keys_r = {(r["patient_id"], r["doc_format"], r["qid"])
+                      for r in scope_rows if r["condition_id"] == reference}
+            if keys_c != keys_r:
+                raise ValueError(
+                    f"{scope}: 두 조건의 질문 집합이 다릅니다 ({condition} vs {reference})"
+                )
+
             for metric in METRICS:
                 result = paired_bootstrap(
                     patient_totals(scope_rows, condition, metric),
@@ -370,13 +509,15 @@ def run_comparisons(
 # 입출력
 # ---------------------------------------------------------------------------
 
-def _read_jsonl(path: Path) -> list[dict[str, Any]]:
-    with path.open(encoding="utf-8") as f:
-        return [json.loads(line) for line in f if line.strip()]
-
-
-def _file_hash(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+def read_jsonl_with_hash(path: Path) -> tuple[list[dict[str, Any]], str]:
+    """같은 바이트로 파싱과 SHA256 계산을 함께 한다 (분석 중 파일 변경에도 재현 가능)."""
+    data = path.read_bytes()
+    rows = [
+        json.loads(line)
+        for line in data.decode("utf-8").splitlines()
+        if line.strip()
+    ]
+    return rows, hashlib.sha256(data).hexdigest()
 
 
 def save_statistics(
@@ -424,8 +565,13 @@ def save_statistics(
         staging.rename(output_dir)
 
 
-def print_report(summary: dict[str, Any], comparisons: list[dict[str, Any]]) -> None:
+def print_report(
+    summary: dict[str, Any],
+    comparisons: list[dict[str, Any]],
+    confidence_level: float,
+) -> None:
     """콘솔 요약 (%p 단위)."""
+    label = confidence_label(confidence_level)
     for scope in SCOPES:
         print(f"\n=== {scope} ===")
         for condition, s in summary[scope].items():
@@ -442,7 +588,7 @@ def print_report(summary: dict[str, Any], comparisons: list[dict[str, Any]]) -> 
             print(
                 f"  [{c['metric']}] {c['condition']} - {c['reference']}: "
                 f"{c['difference'] * 100:+.2f}%p "
-                f"(95% CI {c['ci_lower'] * 100:+.2f} ~ {c['ci_upper'] * 100:+.2f}) "
+                f"({label} CI {c['ci_lower'] * 100:+.2f} ~ {c['ci_upper'] * 100:+.2f}) "
                 f"{c['interpretation']}"
             )
 
@@ -450,7 +596,7 @@ def print_report(summary: dict[str, Any], comparisons: list[dict[str, Any]]) -> 
 def main() -> None:
     import argparse
 
-    from src.evaluation.run_evaluation import PROJECT_ROOT, load_config
+    from src.evaluation.run_evaluation import PROJECT_ROOT, filter_questions_by_split, load_config
     from src.evaluation.run_rag_comparison import get_output_dir
 
     parser = argparse.ArgumentParser(
@@ -467,20 +613,42 @@ def main() -> None:
 
     if len(args.experiments) != len(set(args.experiments)):
         parser.error("같은 실험을 두 번 지정할 수 없습니다.")
+    is_final = "final" in args.experiments
+    if is_final and len(args.experiments) != 1:
+        parser.error("final은 다른 실험과 함께 분석할 수 없습니다.")
 
     config = load_config()
     settings = config["rag_statistics"]
     seed = config["seed"]
     model = config["generation"]["model"]
+    confidence_level = settings["confidence_level"]
+    pairs = validate_comparisons(settings["comparisons"])
 
-    combined_rows, input_hashes, splits = [], {}, set()
+    questions_path = PROJECT_ROOT / config["paths"]["questions"]
+    all_questions, questions_hash = read_jsonl_with_hash(questions_path)
+    index_questions(all_questions)  # 전체 질문 파일의 QID 유일성
+    input_hashes = {config["paths"]["questions"]: questions_hash}
+
+    rows: list[dict[str, Any]] = []
+    splits = set()
+    all_conditions: set[str] = set()
+    all_formats: set[str] = set()
 
     for experiment in args.experiments:
+        exp_settings = config[EXPERIMENT_KEYS[experiment]]
         exp_config = dict(config)
-        exp_config["rag_comparison"] = config[EXPERIMENT_KEYS[experiment]]
-        splits.add(exp_config["rag_comparison"]["split"])
+        exp_config["rag_comparison"] = exp_settings
 
-        for doc_format in exp_config["rag_comparison"]["doc_formats"]:
+        split = exp_settings["split"]
+        splits.add(split)
+        split_questions = index_questions(filter_questions_by_split(all_questions, split))
+        conditions = {c["id"] for c in exp_settings["conditions"]}
+        doc_formats = set(exp_settings["doc_formats"])
+        all_conditions |= conditions
+        all_formats |= doc_formats
+
+        exp_rows = []
+        for doc_format in exp_settings["doc_formats"]:
             path = (
                 get_output_dir(exp_config, doc_format)
                 / "evaluation"
@@ -491,49 +659,70 @@ def main() -> None:
                     f"공식 평가 결과가 없습니다: {path} "
                     "(먼저 run_rag_comparison --evaluate-only를 실행해야 합니다)"
                 )
-            combined_rows.extend(_read_jsonl(path))
-            input_hashes[Path(path).relative_to(PROJECT_ROOT).as_posix()] = _file_hash(path)
+            raw, digest = read_jsonl_with_hash(path)
+            input_hashes[Path(path).relative_to(PROJECT_ROOT).as_posix()] = digest
+            exp_rows.extend(build_analysis_rows(
+                raw, split_questions, doc_format, conditions, experiment,
+            ))
+
+        validate_expected_rows(
+            exp_rows, set(split_questions), conditions, doc_formats, experiment,
+        )
+        rows.extend(exp_rows)
 
     if len(splits) != 1:
         raise ValueError(f"서로 다른 split을 함께 분석할 수 없습니다: {sorted(splits)}")
     split = splits.pop()
 
-    questions_path = PROJECT_ROOT / config["paths"]["questions"]
-    questions_by_id = {q["qid"]: q for q in _read_jsonl(questions_path)}
-    input_hashes[config["paths"]["questions"]] = _file_hash(questions_path)
-
-    rows = build_analysis_rows(combined_rows, questions_by_id)
-    validate_analysis_rows(rows)
+    # 여러 실험을 합칠 때 조건 ID가 겹치면 안 된다 (같은 키가 두 번 들어감).
+    validate_expected_rows(
+        rows,
+        set(index_questions(filter_questions_by_split(all_questions, split))),
+        all_conditions,
+        all_formats,
+        "+".join(args.experiments),
+    )
+    if is_final:
+        validate_final_settings(pairs, all_conditions, all_formats)
 
     summary = summarize_conditions(rows)
     comparisons, skipped = run_comparisons(
-        rows,
-        settings["comparisons"],
-        settings["n_resamples"],
-        settings["confidence_level"],
-        seed,
+        rows, pairs, settings["n_resamples"], confidence_level, seed,
     )
     if not comparisons:
         raise ValueError("계산된 비교가 없습니다. 조건 ID를 확인하세요.")
 
+    expected_count = len(pairs) * len(SCOPES) * len(METRICS)
+    if is_final and (skipped or len(comparisons) != expected_count):
+        raise ValueError(
+            f"최종 Test 비교가 모두 계산되지 않았습니다: "
+            f"{len(comparisons)}/{expected_count}, skipped={skipped}"
+        )
+
+    label = confidence_label(confidence_level)
     metadata = {
         "experiments": args.experiments,
         "split": split,
         "model": model,
         "seed": seed,
         "n_resamples": settings["n_resamples"],
-        "confidence_level": settings["confidence_level"],
+        "confidence_level": confidence_level,
         "bootstrap_unit": "patient",
         "paired": True,
         "ci_method": "percentile",
         "difference": "condition - reference",
         "auxiliary_rule": (
-            "하루 복용 횟수 질문(질문에 '하루', 정답 N회/일)에서만 기간이 생략된 "
-            "n회/n번을 정답으로 인정. 숫자·기간이 다르면 오답, Strict는 그대로 유지"
+            "하루 복용 횟수 질문(하루/1일 기준, 다른 기간 없음, 정답 N회/일)에서 공식 판정이 "
+            "wrong이고 답변 전체가 기간이 생략된 긍정형 횟수 문장 하나이며 값이 정답과 같을 때만 "
+            "인정. 다른 기간·부정·추정·부호·복수 횟수는 오답. Strict는 그대로 유지"
         ),
-        "interpretation_rule": "95% 신뢰구간이 0을 포함하면 '유의한 차이를 확인하지 못함'",
+        "interpretation_rule": f"{label} 신뢰구간이 0을 포함하면 '{NOT_SIGNIFICANT}'",
+        "comparisons": [{"condition": c, "reference": r} for c, r in pairs],
         "skipped_comparisons": skipped,
         "row_count": len(rows),
+        "patient_count": len({r["patient_id"] for r in rows}),
+        "question_count": len({r["qid"] for r in rows}),
+        "comparison_count": len(comparisons),
         "input_file_hashes": input_hashes,
     }
 
@@ -547,8 +736,13 @@ def main() -> None:
     )
 
     save_statistics(output_dir, metadata, summary, comparisons, rows)
-    print_report(summary, comparisons)
-    print(f"\nOutput directory: {output_dir}")
+    print_report(summary, comparisons, confidence_level)
+    print(
+        f"\nRows: {len(rows)} / Patients: {metadata['patient_count']} / "
+        f"Questions: {metadata['question_count']} / Comparisons: {len(comparisons)} / "
+        f"Skipped: {len(skipped)}"
+    )
+    print(f"Output directory: {output_dir}")
     print("RAG STATISTICS COMPLETED")
 
 
