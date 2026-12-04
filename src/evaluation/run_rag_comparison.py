@@ -47,6 +47,21 @@ def get_source_root(
     return PROJECT_ROOT / settings["source_roots"][source]
 
 
+def get_chunk_source_root(
+    config: dict[str, Any],
+    method: str,
+) -> Path:
+    """청킹 방법별 청크 참조 루트를 반환한다."""
+    settings = config["rag_comparison"]
+
+    if "chunk_method_sources" not in settings:
+        return get_source_root(config, method)
+
+    source = settings["chunk_method_sources"][method]
+
+    return PROJECT_ROOT / settings["source_roots"][source]
+
+
 def get_retrieval_path(
     config: dict[str, Any],
     condition: dict[str, Any],
@@ -64,13 +79,12 @@ def get_chunk_dir(
     method: str,
 ) -> Path:
     """청킹 방법별 청크 및 메타데이터 디렉터리."""
-    root = get_source_root(config, method)
+    root = get_chunk_source_root(config, method)
 
     if method == "full_document":
         return root / "full_document" / config["rag_comparison"]["split"]
 
     return root / "indexes" / method / "all"
-
 
 def read_json(path: Path) -> Any:
     """JSON 파일을 읽는다."""
@@ -110,8 +124,10 @@ def validate_comparison_config(
     """비교 실험 조건의 유효성을 검사한다."""
     settings = config["rag_comparison"]
 
-    if settings["split"] != "val":
-        raise ValueError("추가 비교 실험은 Validation만 사용합니다.")
+    if settings["split"] not in ("val", "test"):
+        raise ValueError(
+            "RAG 비교 실험은 Validation 또는 Test만 사용합니다."
+        )
 
     formats = settings["doc_formats"]
 
@@ -184,6 +200,43 @@ def validate_comparison_config(
         signatures.add(signature)
 
 
+def select_comparison_conditions(
+    config: dict[str, Any],
+    condition_ids: list[str],
+) -> dict[str, Any]:
+    """전체 실험 설정에서 지정한 조건만 선택한다."""
+    from copy import deepcopy
+
+    validate_comparison_config(config)
+
+    if not condition_ids:
+        raise ValueError("실행할 조건을 지정해야 합니다.")
+
+    if len(condition_ids) != len(set(condition_ids)):
+        raise ValueError("선택한 조건 ID가 중복되었습니다.")
+
+    conditions = config["rag_comparison"]["conditions"]
+    available_ids = {condition["id"] for condition in conditions}
+    requested_ids = set(condition_ids)
+
+    unknown_ids = requested_ids - available_ids
+
+    if unknown_ids:
+        raise ValueError(
+            f"등록되지 않은 조건 ID: {sorted(unknown_ids)}"
+        )
+
+    selected_config = deepcopy(config)
+
+    selected_config["rag_comparison"]["conditions"] = [
+        condition
+        for condition in selected_config["rag_comparison"]["conditions"]
+        if condition["id"] in requested_ids
+    ]
+
+    return selected_config
+
+
 def load_generation_questions(
     config: dict[str, Any],
 ) -> list[dict[str, Any]]:
@@ -205,7 +258,8 @@ def load_generation_questions(
     )
 
     if not questions:
-        raise ValueError("Validation 질문이 없습니다.")
+        split = config["rag_comparison"]["split"]
+        raise ValueError(f"{split} Split 질문이 없습니다.")
 
     qids = [q["qid"] for q in questions]
 
@@ -380,8 +434,11 @@ def prepare_comparison(
 
     def register_input(path: Path) -> None:
         relative_path = os.path.relpath(path, PROJECT_ROOT)
-        input_hashes[relative_path] = file_hash(path)
 
+        if split == "test":
+            relative_path = Path(relative_path).as_posix()
+
+        input_hashes[relative_path] = file_hash(path)
     register_input(PROJECT_ROOT / config["paths"]["questions"])
     register_input(PROJECT_ROOT / config["paths"]["records"])
 
@@ -707,6 +764,355 @@ def get_output_dir(
         / model
         / doc_format
     )
+
+
+def get_partition_output_dir(
+    config: dict[str, Any],
+    doc_format: str,
+) -> Path:
+    """선택한 조건 조합에 해당하는 분담 결과 저장 경로."""
+    selected_ids = [
+        condition["id"]
+        for condition in config["rag_comparison"]["conditions"]
+    ]
+
+    condition_signature = json.dumps(
+        selected_ids,
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+
+    partition_id = hashlib.sha256(
+        condition_signature.encode("utf-8")
+    ).hexdigest()
+
+    return (
+        get_output_dir(config, doc_format)
+        / "parts"
+        / partition_id
+    )
+
+
+def discover_comparison_parts(
+    config: dict[str, Any],
+    doc_format: str,
+) -> list[Path]:
+    """최종 Test 실험의 분담 결과 디렉터리를 찾는다."""
+    validate_comparison_config(config)
+
+    if config["rag_comparison"]["split"] != "test":
+        raise ValueError("분담 결과 병합은 Test 실험에서만 지원합니다.")
+
+    if doc_format not in config["rag_comparison"]["doc_formats"]:
+        raise ValueError("설정에 없는 문서 형식입니다.")
+
+    parts_dir = get_output_dir(config, doc_format) / "parts"
+
+    if not parts_dir.is_dir():
+        raise FileNotFoundError(
+            f"분담 결과 디렉터리가 없습니다: {parts_dir}"
+        )
+
+    part_dirs = sorted(
+        path for path in parts_dir.iterdir()
+        if path.is_dir()
+    )
+
+    if not part_dirs:
+        raise ValueError("병합할 분담 결과가 없습니다.")
+
+    for part_dir in part_dirs:
+        for filename in ("metadata.json", "answers.jsonl"):
+            path = part_dir / filename
+
+            if not path.is_file():
+                raise FileNotFoundError(
+                    f"분담 결과 필수 파일이 없습니다: {path}"
+                )
+
+            if path.stat().st_size == 0:
+                raise ValueError(
+                    f"분담 결과 파일이 비어 있습니다: {path}"
+                )
+
+    return part_dirs
+
+
+def validate_comparison_part_metadata(
+    config: dict[str, Any],
+    doc_format: str,
+    part_dir: Path,
+) -> dict[str, Any]:
+    """분담 결과의 설정과 입력이 현재 실험과 일치하는지 검사한다."""
+    metadata = read_json(part_dir / "metadata.json")
+
+    if not isinstance(metadata, dict):
+        raise ValueError(
+            f"분담 메타데이터 형식이 잘못되었습니다: {part_dir}"
+        )
+
+    conditions = metadata.get("conditions")
+
+    if not isinstance(conditions, list) or not conditions:
+        raise ValueError(
+            f"분담 실험 조건이 없습니다: {part_dir}"
+        )
+
+    condition_ids = []
+
+    for condition in conditions:
+        if (
+            not isinstance(condition, dict)
+            or not isinstance(condition.get("id"), str)
+            or not condition["id"].strip()
+        ):
+            raise ValueError(
+                f"분담 실험 조건 ID가 잘못되었습니다: {part_dir}"
+            )
+
+        condition_ids.append(condition["id"])
+
+    selected_config = select_comparison_conditions(
+        config,
+        condition_ids,
+    )
+
+    expected_dir = get_partition_output_dir(
+        selected_config,
+        doc_format,
+    )
+
+    if part_dir.name != expected_dir.name:
+        raise ValueError(
+            f"분담 조건과 디렉터리 해시가 일치하지 않습니다: {part_dir}"
+        )
+
+    prepared = prepare_comparison(
+        selected_config,
+        doc_format,
+    )
+
+    expected_metadata = prepared["metadata"]
+
+    if metadata != expected_metadata:
+        different_fields = sorted(
+            key
+            for key in metadata.keys() | expected_metadata.keys()
+            if (
+                key not in metadata
+                or key not in expected_metadata
+                or metadata[key] != expected_metadata[key]
+            )
+        )
+
+        raise ValueError(
+            f"분담 메타데이터 불일치: {part_dir.name}, "
+            f"fields={different_fields}"
+        )
+
+    return prepared
+
+
+def collect_comparison_part_answers(
+    config: dict[str, Any],
+    doc_format: str,
+    prepared: dict[str, Any],
+    part_dirs: list[Path],
+) -> list[dict[str, Any]]:
+    """분담 답변의 완전성과 일치 여부를 검증하고 병합한다."""
+    tasks = prepared["tasks"]
+    metadata = prepared["metadata"]
+
+    expected = {
+        result_key(task): task
+        for task in tasks
+    }
+
+    if len(expected) != len(tasks):
+        raise ValueError("전체 실험 입력 키가 중복되었습니다.")
+
+    model = metadata["generation"]["model"]
+    answers_by_key = {}
+
+    for part_dir in part_dirs:
+        part_prepared = validate_comparison_part_metadata(
+            config,
+            doc_format,
+            part_dir,
+        )
+
+        part_expected = {
+            result_key(task): task
+            for task in part_prepared["tasks"]
+        }
+
+        part_rows = read_jsonl(part_dir / "answers.jsonl")
+        part_seen = set()
+
+        for row in part_rows:
+            key = result_key(row)
+
+            if key not in part_expected:
+                raise ValueError(
+                    f"분담 조건에 없는 답변: {key}"
+                )
+
+            if key not in expected:
+                raise ValueError(
+                    f"전체 실험에 없는 답변: {key}"
+                )
+
+            if key in part_seen:
+                raise ValueError(
+                    f"분담 내부 중복 답변: {key}"
+                )
+
+            if key in answers_by_key:
+                raise ValueError(
+                    f"분담 간 중복 답변: {key}"
+                )
+
+            validate_saved_answer(
+                row,
+                part_expected[key],
+                model,
+            )
+
+            validate_saved_answer(
+                row,
+                expected[key],
+                model,
+            )
+
+            part_seen.add(key)
+            answers_by_key[key] = row
+
+        if part_seen != set(part_expected):
+            missing = set(part_expected) - part_seen
+
+            raise ValueError(
+                f"분담 답변 생성 미완료: {part_dir.name}, "
+                f"missing={len(missing)}"
+            )
+
+    if set(answers_by_key) != set(expected):
+        missing = set(expected) - set(answers_by_key)
+
+        raise ValueError(
+            f"전체 분담 답변 누락: missing={len(missing)}"
+        )
+
+    if len(answers_by_key) != metadata["expected_row_count"]:
+        raise ValueError("전체 병합 답변 개수가 일치하지 않습니다.")
+
+    return [
+        answers_by_key[result_key(task)]
+        for task in tasks
+    ]
+
+
+def merge_comparison_parts(
+    config: dict[str, Any],
+    doc_format: str,
+    prepared: dict[str, Any],
+) -> list[dict[str, Any]]:
+    """검증된 분담 답변을 전체 실험 결과로 저장한다."""
+    import tempfile
+
+    output_dir = get_output_dir(config, doc_format)
+
+    metadata_path = output_dir / "metadata.json"
+    answers_path = output_dir / "answers.jsonl"
+
+    for path in (
+        metadata_path,
+        answers_path,
+        output_dir / "evaluation",
+    ):
+        if path.exists():
+            raise FileExistsError(
+                f"기존 병합 또는 평가 결과가 있습니다: {path}"
+            )
+
+    part_dirs = discover_comparison_parts(
+        config,
+        doc_format,
+    )
+
+    rows = collect_comparison_part_answers(
+        config,
+        doc_format,
+        prepared,
+        part_dirs,
+    )
+
+    metadata = prepared["metadata"]
+
+    # 병합 도중 공통 입력 파일이 변경되지 않았는지 확인한다.
+    for relative_path, expected_hash in metadata[
+        "input_file_hashes"
+    ].items():
+        if file_hash(PROJECT_ROOT / relative_path) != expected_hash:
+            raise ValueError(
+                f"실험 입력 파일이 변경되었습니다: {relative_path}"
+            )
+
+    with tempfile.TemporaryDirectory(
+        prefix=".merge_",
+        dir=output_dir,
+    ) as temp_dir:
+        staging = Path(temp_dir)
+
+        staged_metadata = staging / "metadata.json"
+        staged_answers = staging / "answers.jsonl"
+
+        with staged_metadata.open("x", encoding="utf-8") as f:
+            json.dump(
+                metadata,
+                f,
+                ensure_ascii=False,
+                indent=2,
+                allow_nan=False,
+            )
+
+        with staged_answers.open("x", encoding="utf-8") as f:
+            for row in rows:
+                f.write(
+                    json.dumps(
+                        row,
+                        ensure_ascii=False,
+                        allow_nan=False,
+                    ) + "\n"
+                )
+
+        if read_json(staged_metadata) != metadata:
+            raise ValueError("병합 메타데이터 저장 검증 실패")
+
+        if read_jsonl(staged_answers) != rows:
+            raise ValueError("병합 답변 저장 검증 실패")
+
+        # 기존 결과를 덮어쓰지 않고 최종 파일을 생성한다.
+        created_paths = []
+
+        try:
+            for source, target in (
+                (staged_metadata, metadata_path),
+                (staged_answers, answers_path),
+            ):
+                os.link(source, target)
+                created_paths.append(target)
+
+        except BaseException:
+            for path in reversed(created_paths):
+                path.unlink()
+            raise
+
+    print("Merged partitions:", len(part_dirs))
+    print("Merged answers:", len(rows))
+    print("Expected answers:", metadata["expected_row_count"])
+    print("RAG COMPARISON MERGE COMPLETED")
+
+    return rows
 
 
 def run_comparison_generation(
@@ -1397,12 +1803,60 @@ def main() -> None:
     )
 
     parser.add_argument(
+        "--merge-parts",
+        action="store_true",
+        help="최종 Test 분담 답변 검증 및 병합",
+    )
+
+    experiment_group = parser.add_mutually_exclusive_group()
+
+    experiment_group.add_argument(
         "--additional",
         action="store_true",
         help="추가 RAG Validation 비교 실험 실행",
     )
 
+    experiment_group.add_argument(
+        "--final",
+        action="store_true",
+        help="최종 RAG Test 비교 실험 실행",
+    )
+
+    parser.add_argument(
+        "--conditions",
+        nargs="+",
+        default=None,
+        help="실행할 최종 Test 조건 ID 목록",
+    )
+
     args = parser.parse_args()
+
+    if args.merge_parts:
+        if not args.final:
+            parser.error(
+                "--merge-parts는 --final과 함께 사용해야 합니다."
+            )
+
+        if (
+            args.conditions is not None
+            or args.evaluate_only
+            or args.resume
+            or args.dry_run
+            or args.max_new_answers is not None
+            or args.request_interval is not None
+        ):
+            parser.error(
+                "--merge-parts는 답변 생성 및 평가 옵션과 "
+                "함께 사용할 수 없습니다."
+            )
+
+    if args.conditions is not None and not args.final:
+        parser.error("--conditions는 --final과 함께 사용해야 합니다.")
+
+    if args.conditions is not None and args.evaluate_only:
+        parser.error(
+            "최종 평가는 분담 답변을 병합한 뒤 전체 조건으로 실행합니다."
+        )
 
     if (
         args.max_new_answers is not None
@@ -1422,6 +1876,15 @@ def main() -> None:
     if args.additional:
         config["rag_comparison"] = config["rag_comparison_additional"]
 
+    elif args.final:
+        config["rag_comparison"] = config["rag_comparison_final"]
+
+    if args.conditions is not None:
+        config = select_comparison_conditions(
+            config,
+            args.conditions,
+        )
+
     prepared = prepare_comparison(
         config,
         args.doc_format,
@@ -1429,6 +1892,19 @@ def main() -> None:
 
     metadata = prepared["metadata"]
     output_dir = get_output_dir(config, args.doc_format)
+
+    if args.conditions is not None:
+        selected_ids = [
+            condition["id"]
+            for condition in metadata["conditions"]
+        ]
+
+        output_dir = get_partition_output_dir(
+            config,
+            args.doc_format,
+        )
+
+        print("Selected conditions:", ", ".join(selected_ids))
 
     print("Model:", config["generation"]["model"])
     print("Split:", metadata["split"])
@@ -1441,6 +1917,14 @@ def main() -> None:
     # Dry-run에서는 API 객체와 결과 파일을 생성하지 않는다.
     if args.dry_run:
         print("RAG COMPARISON DRY RUN PASSED")
+        return
+
+    if args.merge_parts:
+        merge_comparison_parts(
+            config,
+            args.doc_format,
+            prepared,
+        )
         return
 
     if args.evaluate_only:

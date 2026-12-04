@@ -1293,3 +1293,183 @@ def test_run_rejects_duplicate_document(
         match="Validation 환자의 문서 형식",
     ):
         full.run_full_document_evaluation()
+
+
+def test_run_full_document_test_split(
+    full_document_run_data,
+    fake_tokenizer,
+):
+    """Test 문서와 질문만 평가하고 Validation 결과를 보존한다."""
+
+    data = full_document_run_data
+
+    # 기존 가상 평가 질문을 Test 환자 기준으로 변환한다.
+    questions = deepcopy(data["questions"])
+    rx_spans = deepcopy(data["rx_spans"])
+
+    for question in questions:
+        question["qid"] = "P003-Q1"
+        question["patient_id"] = "P003"
+
+        for field in (
+            "gold_evidence_spans",
+            "required_evidence_spans",
+        ):
+            for span in question[field]:
+                span["document_id"] = (
+                    span["document_id"].replace("P001", "P003")
+                )
+
+    for spans in rx_spans.values():
+        for span in spans:
+            span["document_id"] = (
+                span["document_id"].replace("P001", "P003")
+            )
+
+    data["load_evaluation_data_mock"].return_value = (
+        questions,
+        rx_spans,
+    )
+
+    # 기존 Validation 결과를 모사하는 파일을 생성한다.
+    output_root = (
+        data["project_root"]
+        / data["config"]["paths"]["experiment_results_dir"]
+        / "full_document"
+    )
+
+    val_dir = output_root / "val"
+    val_dir.mkdir(parents=True)
+
+    sentinel = val_dir / "existing_result.json"
+    sentinel.write_bytes(b"validation-result")
+
+    # Test 평가를 실행한다.
+    results = full.run_full_document_evaluation(
+        split="test"
+    )
+
+    data["load_evaluation_data_mock"].assert_called_once_with(
+        split="test"
+    )
+
+    metadata = results["metadata"]
+
+    assert metadata["split"] == "test"
+    assert metadata["patient_ids"] == ["P003"]
+    assert metadata["n_patients"] == 1
+    assert metadata["n_documents"] == 2
+    assert metadata["n_chunks"] == 2
+    assert metadata["n_questions"] == 1
+    assert metadata["n_result_rows"] == 2
+
+    assert metadata["retrieval_enabled"] is False
+    assert metadata["embedding_enabled"] is False
+
+    assert {
+        c["patient_id"] for c in results["chunks"]
+    } == {"P003"}
+
+    assert {
+        r["patient_id"] for r in results["rows"]
+    } == {"P003"}
+
+    assert fake_tokenizer.call_count == 2
+
+    assert {
+        call.args[0]
+        for call in fake_tokenizer.call_args_list
+    } == {
+        record["text"]
+        for record in data["records"]
+        if record["patient_id"] == "P003"
+    }
+
+    assert {
+        (
+            row["qid"],
+            row["chunk_method"],
+            row["doc_format"],
+            row["k"],
+        )
+        for row in results["rows"]
+    } == {
+        ("P003-Q1", "full_document", "narrative", 1),
+        ("P003-Q1", "full_document", "table", 1),
+    }
+
+    for row in results["rows"]:
+        assert row["evidence_recall"] == 1
+        assert row["relation_complete"] == 1
+        assert row["distractor_contamination"] == 1
+
+    # Test 전용 경로에 저장한다.
+    test_dir = output_root / "test"
+
+    assert results["output_dir"] == test_dir
+    assert not test_dir.exists()
+
+    full.save_full_document_results(results)
+
+    assert {
+        p.name for p in test_dir.iterdir()
+    } == {
+        "chunks.json",
+        "metadata.json",
+        "retrieval_results.jsonl",
+    }
+
+    saved_metadata = json.loads(
+        (test_dir / "metadata.json").read_text(
+            encoding="utf-8"
+        )
+    )
+
+    assert saved_metadata == metadata
+
+    saved_rows = read_jsonl(
+        str(test_dir / "retrieval_results.jsonl")
+    )
+
+    assert saved_rows == results["rows"]
+
+    # 기존 Validation 결과가 변경되지 않아야 한다.
+    assert sentinel.read_bytes() == b"validation-result"
+    assert list(val_dir.iterdir()) == [sentinel]
+
+
+@pytest.mark.parametrize(
+    "split",
+    ["all", "train", "invalid"],
+)
+def test_run_full_document_rejects_invalid_split(
+    full_document_run_data,
+    split,
+):
+    """지원하지 않는 split을 거부한다."""
+
+    with pytest.raises(
+        ValueError,
+        match="지원하지 않는 split",
+    ):
+        full.run_full_document_evaluation(split=split)
+
+    full_document_run_data[
+        "load_records_mock"
+    ].assert_not_called()
+
+    full_document_run_data[
+        "load_evaluation_data_mock"
+    ].assert_not_called()
+
+
+def test_run_full_document_rejects_validation_question_in_test(
+    full_document_run_data,
+):
+    """Test 실행에서 Validation 질문을 거부한다."""
+
+    with pytest.raises(
+        ValueError,
+        match="Test 환자와 평가 질문",
+    ):
+        full.run_full_document_evaluation(split="test")

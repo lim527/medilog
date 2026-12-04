@@ -150,6 +150,44 @@ rag_comparison_additional:
     - {id: learned_a0_b256, method: learned_a0, selection: token_budget, token_budget: 256}
     - {id: simple_rule_date_b256, method: simple_rule_date, selection: token_budget, token_budget: 256}
 
+# ===== 최종 RAG Test 비교 실험 =====
+rag_comparison_final:
+  split: test
+  doc_formats: [narrative, table]
+
+  output_subdir: rag_comparison_final
+
+  source_roots:
+    current: results/retrieval-200
+  method_sources:
+    full_document: current
+    fixed_256: current
+    simple_rule: current
+    learned_a0: current
+    simple_rule_date: current
+  chunk_method_sources:
+    full_document: current
+    fixed_256: current
+    simple_rule: current
+    learned_a0: current
+    simple_rule_date: current
+
+  conditions:
+    # 전체 문서 기준선
+    - {id: full_document, method: full_document, selection: full_document}
+
+    # 동일 검색 청크 개수 비교 (K=3)
+    - {id: fixed_256_k3, method: fixed_256, selection: top_k, k: 3}
+    - {id: simple_rule_k3, method: simple_rule, selection: top_k, k: 3}
+    - {id: learned_a0_k3, method: learned_a0, selection: top_k, k: 3}
+    - {id: simple_rule_date_k3, method: simple_rule_date, selection: top_k, k: 3}
+
+    # 동일 최대 토큰 예산 비교 (B=256)
+    - {id: fixed_256_b256, method: fixed_256, selection: token_budget, token_budget: 256}
+    - {id: simple_rule_b256, method: simple_rule, selection: token_budget, token_budget: 256}
+    - {id: learned_a0_b256, method: learned_a0, selection: token_budget, token_budget: 256}
+    - {id: simple_rule_date_b256, method: simple_rule_date, selection: token_budget, token_budget: 256}
+
 # ===== 경계 분류 모델 설정 (A안: KLUE-RoBERTa 경계 분류) =====
 # A안 확정(2026-11-18, docs/project_context.md 2장)
 boundary_model:
