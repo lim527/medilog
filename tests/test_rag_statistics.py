@@ -11,16 +11,20 @@ from src.evaluation.analyze_rag_statistics import (
     SIGNIFICANT_LOWER,
     auxiliary_match,
     build_analysis_rows,
+    FINAL_TEST_PATIENTS,
     confidence_label,
     daily_frequency_gold,
     index_questions,
     paired_bootstrap,
+    question_set_fingerprints,
     read_jsonl_with_hash,
     run_comparisons,
     summarize_conditions,
     validate_comparisons,
     validate_expected_rows,
+    validate_final_questions,
     validate_final_settings,
+    validate_statistics_settings,
 )
 from src.evaluation.evaluate_answers import match_answer
 
@@ -49,6 +53,7 @@ def aux(answer, question=DAILY_Q):
     "하루에 몇 번 먹어야 해요?",
     "암로디핀은 1일 몇 회 복용하나요?",
     "1일 복용 횟수가 어떻게 돼요?",
+    "1일에 몇 번 먹어요?",
 ])
 def test_daily_questions_are_included(question):
     assert daily_frequency_gold(_q(question)) == "1회/일"
@@ -59,6 +64,12 @@ def test_daily_questions_are_included(question):
     "일주일에 몇 번 먹어야 해요?",            # 다른 기간
     "하루 걸러 일주일에 몇 번 먹어요?",
     "한 달에 몇 번 먹어야 해요?",
+    # 2차 리뷰: "11일"의 일부인 "1일", 하루 기준이 아닌 질문
+    "11일에 몇 번 먹었어요?",
+    "11일 복용 횟수가 어떻게 돼요?",
+    "하루 건너 총 몇 번 먹어요?",
+    "하루 걸러 몇 번 먹어요?",
+    "하루에 총 몇 번 먹었어요?",
 ])
 def test_non_daily_questions_are_excluded(question):
     assert daily_frequency_gold(_q(question)) is None
@@ -75,7 +86,7 @@ def test_non_frequency_or_prn_gold_excluded():
 
 @pytest.mark.parametrize("answer", [
     "1회", "1번", "한 번", "한번", "1회.", "1회 복용합니다", "1번 드세요",
-    "1회씩 복용하세요", "암로디핀은 1번 드시면 됩니다", "1회예요", "1회입니다",
+    "1회씩 복용하세요", "1회예요", "1회입니다", "1번 먹어요",
 ])
 def test_positive_period_omitted_answer_is_rescued(answer):
     assert aux(answer) == (True, True)
@@ -110,6 +121,15 @@ def test_official_exact_stays_correct_without_rescue():
     # 다른 값·형식
     "2회", "0회", "1회 용량은 5mg입니다", "한 번에 한 알", "하루 2번",
     "1회 복용 후 다시 1회",
+    # 2차 리뷰: 앞부분이 대상·조건·기간을 바꾸는 답변
+    "증상이 심하면 이 약은 1회 복용하세요",
+    "복용 첫날은 1회 복용하세요",
+    "한 해에는 1회 복용하세요",
+    "최대 허용 횟수는 1회입니다",
+    "다른 약은 1회입니다",
+    "2번 먹던 약은 1회입니다",
+    "암로디핀은 1번 드시면 됩니다",
+    "아침에 1번",
 ])
 def test_not_rescued(answer):
     assert aux(answer) == (False, False)
@@ -351,3 +371,101 @@ def test_read_jsonl_with_hash(tmp_path):
     rows, digest = read_jsonl_with_hash(p)
     assert rows == [{"a": 1}]
     assert len(digest) == 64
+
+
+# ---------------------------------------------------------------------------
+# 2차 리뷰: 최종 Test 사전 확정 기준, 설정 타입, U+2028
+# ---------------------------------------------------------------------------
+
+def _final_questions():
+    qs = []
+    for pid in sorted(FINAL_TEST_PATIENTS):
+        for i in (1, 2, 3):
+            qs.append({"qid": f"{pid}-Q{i}", "patient_id": pid,
+                       "question": "q", "question_type": "dose", "answer": "1mg"})
+    return qs
+
+
+def test_final_questions_reject_changed_sets(monkeypatch):
+    import src.evaluation.analyze_rag_statistics as mod
+
+    qs = _final_questions()
+    qids_hash, content_hash = question_set_fingerprints(qs)
+    monkeypatch.setattr(mod, "FINAL_TEST_QIDS_SHA256", qids_hash)
+    monkeypatch.setattr(mod, "FINAL_TEST_QUESTIONS_SHA256", content_hash)
+
+    validate_final_questions("test", qs)  # 사전 확정 집합 그대로면 통과
+
+    with pytest.raises(ValueError):       # split을 val로 바꿈
+        validate_final_questions("val", qs)
+    with pytest.raises(ValueError):       # 질문 1개 제거 (89문항)
+        validate_final_questions("test", qs[1:])
+    with pytest.raises(ValueError):       # 환자 1명 제거 (29명)
+        validate_final_questions("test", qs[3:])
+    changed = [dict(q) for q in qs]
+    changed[0]["answer"] = "2mg"
+    with pytest.raises(ValueError):       # 질문 내용 변경
+        validate_final_questions("test", changed)
+    renamed = [dict(q) for q in qs]
+    renamed[0]["qid"] = renamed[0]["patient_id"] + "-Q9"
+    with pytest.raises(ValueError):       # 질문 ID 교체
+        validate_final_questions("test", renamed)
+
+
+def test_fingerprint_ignores_key_order():
+    qs = _final_questions()
+    reordered = [dict(reversed(list(q.items()))) for q in reversed(qs)]
+    assert question_set_fingerprints(qs) == question_set_fingerprints(reordered)
+
+
+def test_real_test_split_matches_fixed_fingerprint():
+    """레포의 실제 질문·split 파일이 사전 확정 Test 기준과 같은지 확인한다."""
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    split_path = root / "data" / "splits" / "patient_split.json"
+    questions_path = root / "data" / "evaluation" / "questions.jsonl"
+    if not split_path.is_file() or not questions_path.is_file():
+        pytest.skip("split 또는 질문 파일이 없습니다.")
+    test_patients = set(json.loads(split_path.read_text(encoding="utf-8"))["test"])
+    questions, _ = read_jsonl_with_hash(questions_path)
+    validate_final_questions(
+        "test", [q for q in questions if q["patient_id"] in test_patients],
+    )
+
+
+@pytest.mark.parametrize("n, conf, seed", [
+    (0, 0.95, 42), (True, 0.95, 42), (100.0, 0.95, 42), ("100", 0.95, 42),
+    (100, 1.0, 42), (100, 0, 42), (100, True, 42), (100, "0.95", 42),
+    (100, 0.95, "42"), (100, 0.95, 4.2), (100, 0.95, True),
+])
+def test_statistics_settings_types(n, conf, seed):
+    with pytest.raises(ValueError):
+        validate_statistics_settings(n, conf, seed)
+
+
+def test_statistics_settings_ok():
+    validate_statistics_settings(10000, 0.95, 42)
+
+
+@pytest.mark.parametrize("bad", [
+    {"qid": 1}, {"patient_id": None}, {"condition_id": 3}, {"generated_answer": None},
+])
+def test_build_rows_rejects_non_string_fields(bad):
+    with pytest.raises(ValueError):
+        _build([{**_combined(), **bad}])
+
+
+def test_comparison_ids_must_be_strings():
+    with pytest.raises(ValueError):
+        validate_comparisons([{"condition": 1, "reference": "b"}])
+
+
+def test_read_jsonl_keeps_u2028_inside_strings(tmp_path):
+    p = tmp_path / "x.jsonl"
+    rows = [{"a": "줄\u2028안"}, {"b": "다음\u2029줄"}]
+    p.write_text(
+        "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows),
+        encoding="utf-8",
+    )
+    assert read_jsonl_with_hash(p)[0] == rows

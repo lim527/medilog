@@ -11,9 +11,13 @@ RAG 비교 실험 통계 분석: 보조 정규화 지표 + 환자 단위 paired 
    - 대상 질문: question_type이 frequency이고, 질문이 "하루"/"1일" 기준 횟수를 묻고
      (다른 기간 표현 없음), 정답이 "N회/일"인 질문.
    - 공식 채점이 이미 정답(exact)이면 그대로 정답.
-   - 공식 채점이 오답(wrong)이고, 답변 전체가 허용된 긍정형 문장 하나
-     (예: "1회", "1번", "한 번", "1회 복용합니다", "암로디핀은 1번 드세요")이며,
+   - 공식 채점이 오답(wrong)이고, 답변 전체가 앞부분 없이 횟수로 시작하는 짧은 긍정형 문장
+     (예: "1회", "1번", "한 번", "1회 복용합니다", "1번 드세요")이며,
      그 횟수가 정답과 같을 때만 정답으로 바꾼다 (화이트리스트 방식).
+     대상·조건·기간을 바꿀 수 있는 앞부분("다른 약은", "복용 첫날은", "최대 허용 횟수는")은
+     허용하지 않는다.
+   - 하루 기준이 아닌 질문("하루 건너", "하루 걸러", "총 몇 번")과 "11일"처럼 숫자의 일부인
+     "1일"은 대상 질문에서 제외한다.
    - 다른 기간("1회/주", "3일마다"), 부정("아닙니다", "마세요"), 추정("추정됩니다"),
      부호("-1회"), 복수 횟수("1번 또는 2번"), 모름 답변은 모두 오답 그대로 둔다.
    - 관계 서술 답변(contains)은 공식 기준 그대로 둔다.
@@ -24,9 +28,10 @@ RAG 비교 실험 통계 분석: 보조 정규화 지표 + 환자 단위 paired 
    - 차이 = condition - reference. 신뢰구간이 0을 포함하면 "유의한 차이를 확인하지 못함"으로
      해석한다 (두 조건이 같다는 증명이 아님).
    - 범위: 서술형(narrative), 표형(table), 통합(combined: 두 형식의 답변을 환자별로 합침).
-4. 최종 Test(final)는 사전에 확정한 9조건 x 2형식 x Test 질문 전체가 정확히 있어야 하고,
-   사전에 확정한 비교 10쌍이 모두 계산되어야 한다 (건너뛰기 불가).
-   Validation(base, additional)은 실험별 설정 조건만 확인하고, 없는 조건의 비교는 건너뛴다.
+4. 최종 Test(final)는 split=test, 사전에 확정한 Test 환자 30명·질문 90개(ID와 내용 지문),
+   9조건 x 2형식 = 1,620행이 정확히 있어야 하고, 사전에 확정한 비교 10쌍이 모두 계산되어야 한다.
+   Validation(base, additional)은 설정에 있는 조건 중 결과가 있는 조건만 분석하고(부분 분석),
+   결과가 없는 조건이 들어간 비교는 건너뛴다. 결과가 있는 조건은 질문이 빠짐없이 있어야 한다.
 
 실행 예
     # 최종 Test (분담 답변 병합 + 공식 평가 이후)
@@ -80,6 +85,17 @@ FINAL_COMPARISONS = (
     ("simple_rule_date_b256", "full_document"),
 )
 FINAL_DOC_FORMATS = ("narrative", "table")
+FINAL_SPLIT = "test"
+# 사전에 확정한 최종 Test 환자 (data/splits/patient_split.json의 test, 2026-12-04 기준)
+FINAL_TEST_PATIENTS = frozenset({
+    "P005", "P006", "P021", "P025", "P026", "P032", "P037", "P039", "P053", "P058",
+    "P060", "P065", "P069", "P074", "P091", "P099", "P114", "P126", "P129", "P137",
+    "P142", "P149", "P150", "P162", "P167", "P168", "P173", "P185", "P187", "P199",
+})
+FINAL_TEST_QUESTION_COUNT = 90
+# Test 질문 90개의 ID 목록 지문과 내용 지문 (canonical JSON이라 줄바꿈 형식과 무관)
+FINAL_TEST_QIDS_SHA256 = "e15f9f2b3599d6fa5335a8259765aff0d9e4154f47448de850af0ac188183ecc"
+FINAL_TEST_QUESTIONS_SHA256 = "44b1c1d05029747bfe0b3e8034848647a966b0da41a1240df36e01161305d325"
 
 NOT_SIGNIFICANT = "유의한 차이를 확인하지 못함"
 SIGNIFICANT_HIGHER = "condition이 유의하게 높음"
@@ -90,25 +106,27 @@ SIGNIFICANT_LOWER = "condition이 유의하게 낮음"
 # 보조 정규화 지표
 # ---------------------------------------------------------------------------
 
-# 질문이 하루 기준 횟수를 묻는지
-_DAILY_QUESTION = re.compile(r"하루|1 ?일 ?(?:에 ?)?몇|1 ?일 ?(?:복용 ?)?횟수|일일")
+# 질문이 하루 기준 횟수를 묻는지 ("11일"의 일부인 "1일"은 제외)
+_DAILY_QUESTION = re.compile(
+    r"하루|(?<!\d)1 ?일 ?(?:에 ?)?몇|(?<!\d)1 ?일 ?(?:복용 ?)?횟수|일일"
+)
+# 하루 기준이 아닌 질문 ("하루 건너", "하루 걸러", 총·누적 횟수)
+_NOT_DAILY_QUESTION = re.compile(r"건너|걸러|총|누적|전체")
 # 하루가 아닌 다른 기간 (질문·답변 공통)
 _OTHER_PERIOD = re.compile(
-    r"일주일|주일|매주|주에|주 ?\d|\d+ ?주|격일|이틀|사흘|\d+ ?일 ?(?:마다|간|에 ?한)|마다"
+    r"일주일|주일|매주|주에|주 ?\d|\d+ ?주|격일|이틀|사흘|\d+ ?일 ?(?:마다|간|에 ?한)|마다|해에|한 ?해"
     r"|개월|매월|한 ?달|달에|\d+ ?년|매년|\d+ ?시간|시간마다"
 )
 _DAILY_CANON = re.compile(r"\d+회/일")
 
 # 보조 인정 답변 화이트리스트: 답변 "전체"가 이 형태여야 한다.
-#   [대상 + 은/는/을/를] 횟수 [씩] [허용된 서술어] [. 또는 !]
+#   횟수 [씩] [허용된 서술어] [. 또는 !]
+# 앞부분 텍스트는 허용하지 않는다. "다른 약은", "복용 첫날은", "최대 허용 횟수는" 같은 앞부분이
+# 대상·조건·기간을 바꿀 수 있기 때문이다 (Validation 구제 30건은 모두 "1회"/"1번" 형태).
 _AUX_ANSWER = re.compile(
-    r"(?:[가-힣A-Za-z0-9() ]{1,40}?(?:은|는|을|를) )?"
     r"(?P<count>[1-9]\d*|한|두|세|네) ?(?:회|번)"
     r"(?: ?씩)?"
-    r"(?: ?(?:복용(?:합니다|하세요|해요|하시면 됩니다|하시면 돼요)"
-    r"|드세요|드십니다|드시면 됩니다|드시면 돼요|드셔요"
-    r"|먹어요|먹습니다|먹으면 됩니다|먹으면 돼요"
-    r"|입니다|이에요|예요))?"
+    r"(?: ?(?:복용(?:합니다|하세요|해요)|드세요|드십니다|먹어요|먹습니다|입니다|이에요|예요))?"
     r" ?[.!]?"
 )
 # 화이트리스트를 통과해도 이런 표현이 있으면 인정하지 않는다 (부정·추정·불확실·부호·범위).
@@ -127,7 +145,9 @@ def daily_frequency_gold(question: dict[str, Any]) -> str | None:
     if question["question_type"] != "frequency":
         return None
     text = _clean(question["question"])
-    if not _DAILY_QUESTION.search(text) or _OTHER_PERIOD.search(text):
+    if not _DAILY_QUESTION.search(text):
+        return None
+    if _NOT_DAILY_QUESTION.search(text) or _OTHER_PERIOD.search(text):
         return None
     try:
         gold = normalize_frequency(question["answer"])
@@ -219,6 +239,10 @@ def build_analysis_rows(
         if missing:
             raise ValueError(f"{where}: 필드가 없습니다 {missing}")
 
+        for key in ("qid", "patient_id", "condition_id", "doc_format",
+                    "generated_answer", "answer_match"):
+            if not isinstance(row[key], str):
+                raise ValueError(f"{where}: {key}가 문자열이 아닙니다 {row[key]!r}")
         if row["doc_format"] != expected_doc_format:
             raise ValueError(
                 f"{where}: 문서 형식이 입력 파일과 다릅니다 "
@@ -234,8 +258,6 @@ def build_analysis_rows(
             raise ValueError(
                 f"{where}: relation_complete가 0/1이 아닙니다 {row['relation_complete']!r}"
             )
-        if not isinstance(row["generated_answer"], str):
-            raise ValueError(f"{where}: 생성 답변이 문자열이 아닙니다")
 
         question = questions_by_id.get(row["qid"])
         if question is None:
@@ -310,6 +332,8 @@ def validate_comparisons(comparisons: list[dict[str, str]]) -> list[tuple[str, s
         if set(comp) != {"condition", "reference"}:
             raise ValueError(f"비교 설정 형식이 잘못되었습니다: {comp}")
         condition, reference = comp["condition"], comp["reference"]
+        if not isinstance(condition, str) or not isinstance(reference, str):
+            raise ValueError(f"비교 조건 ID는 문자열이어야 합니다: {comp}")
         if condition == reference:
             raise ValueError(f"같은 조건끼리 비교할 수 없습니다: {condition}")
         key = frozenset((condition, reference))
@@ -320,6 +344,52 @@ def validate_comparisons(comparisons: list[dict[str, str]]) -> list[tuple[str, s
     if not pairs:
         raise ValueError("비교 설정이 비어 있습니다.")
     return pairs
+
+
+def validate_statistics_settings(n_resamples: Any, confidence_level: Any, seed: Any) -> None:
+    """bootstrap 설정 타입·범위 검증 (bool은 숫자로 보지 않는다)."""
+    if isinstance(n_resamples, bool) or not isinstance(n_resamples, int) or n_resamples <= 0:
+        raise ValueError(f"n_resamples는 양의 정수여야 합니다: {n_resamples!r}")
+    if (isinstance(confidence_level, bool)
+            or not isinstance(confidence_level, (int, float))
+            or not 0 < confidence_level < 1):
+        raise ValueError(f"confidence_level은 0과 1 사이 숫자여야 합니다: {confidence_level!r}")
+    if isinstance(seed, bool) or not isinstance(seed, int):
+        raise ValueError(f"seed는 정수여야 합니다: {seed!r}")
+
+
+def question_set_fingerprints(questions: list[dict[str, Any]]) -> tuple[str, str]:
+    """질문 ID 목록 지문과 내용 지문 (canonical JSON이라 줄바꿈·키 순서와 무관)."""
+    ordered = sorted(questions, key=lambda q: q["qid"])
+    qids = "\n".join(q["qid"] for q in ordered)
+    content = "\n".join(
+        json.dumps(q, ensure_ascii=False, sort_keys=True) for q in ordered
+    )
+    return (
+        hashlib.sha256(qids.encode("utf-8")).hexdigest(),
+        hashlib.sha256(content.encode("utf-8")).hexdigest(),
+    )
+
+
+def validate_final_questions(split: str, questions: list[dict[str, Any]]) -> None:
+    """최종 Test가 사전에 확정한 split·환자·질문 집합을 그대로 쓰는지 확인한다."""
+    if split != FINAL_SPLIT:
+        raise ValueError(f"최종 Test split은 {FINAL_SPLIT}이어야 합니다: {split!r}")
+    patients = {q["patient_id"] for q in questions}
+    if patients != FINAL_TEST_PATIENTS:
+        raise ValueError(
+            f"최종 Test 환자 집합이 사전 확정 집합과 다릅니다: {len(patients)}명 "
+            f"(차이 {sorted(patients ^ FINAL_TEST_PATIENTS)[:5]})"
+        )
+    if len(questions) != FINAL_TEST_QUESTION_COUNT:
+        raise ValueError(
+            f"최종 Test 질문 수가 {FINAL_TEST_QUESTION_COUNT}개가 아닙니다: {len(questions)}"
+        )
+    qids_hash, content_hash = question_set_fingerprints(questions)
+    if qids_hash != FINAL_TEST_QIDS_SHA256:
+        raise ValueError("최종 Test 질문 ID 집합이 사전 확정 집합과 다릅니다.")
+    if content_hash != FINAL_TEST_QUESTIONS_SHA256:
+        raise ValueError("최종 Test 질문 내용이 사전 확정 내용과 다릅니다.")
 
 
 def validate_final_settings(
@@ -512,9 +582,10 @@ def run_comparisons(
 def read_jsonl_with_hash(path: Path) -> tuple[list[dict[str, Any]], str]:
     """같은 바이트로 파싱과 SHA256 계산을 함께 한다 (분석 중 파일 변경에도 재현 가능)."""
     data = path.read_bytes()
+    # splitlines()는 U+2028 같은 문자에서도 줄을 나누므로 "\n" 기준으로만 나눈다.
     rows = [
         json.loads(line)
-        for line in data.decode("utf-8").splitlines()
+        for line in data.decode("utf-8").split("\n")
         if line.strip()
     ]
     return rows, hashlib.sha256(data).hexdigest()
@@ -622,6 +693,7 @@ def main() -> None:
     seed = config["seed"]
     model = config["generation"]["model"]
     confidence_level = settings["confidence_level"]
+    validate_statistics_settings(settings["n_resamples"], confidence_level, seed)
     pairs = validate_comparisons(settings["comparisons"])
 
     questions_path = PROJECT_ROOT / config["paths"]["questions"]
@@ -641,11 +713,12 @@ def main() -> None:
 
         split = exp_settings["split"]
         splits.add(split)
-        split_questions = index_questions(filter_questions_by_split(all_questions, split))
-        conditions = {c["id"] for c in exp_settings["conditions"]}
+        split_question_list = filter_questions_by_split(all_questions, split)
+        split_questions = index_questions(split_question_list)
+        if experiment == "final":
+            validate_final_questions(split, split_question_list)
+        configured_conditions = {c["id"] for c in exp_settings["conditions"]}
         doc_formats = set(exp_settings["doc_formats"])
-        all_conditions |= conditions
-        all_formats |= doc_formats
 
         exp_rows = []
         for doc_format in exp_settings["doc_formats"]:
@@ -662,12 +735,22 @@ def main() -> None:
             raw, digest = read_jsonl_with_hash(path)
             input_hashes[Path(path).relative_to(PROJECT_ROOT).as_posix()] = digest
             exp_rows.extend(build_analysis_rows(
-                raw, split_questions, doc_format, conditions, experiment,
+                raw, split_questions, doc_format, configured_conditions, experiment,
             ))
 
+        if experiment == "final":
+            # 최종 Test: 설정된 조건이 모두 있어야 한다.
+            conditions = configured_conditions
+        else:
+            # Validation: 결과가 있는 조건만 분석한다 (부분 분석). 있는 조건은 완전해야 한다.
+            conditions = {r["condition_id"] for r in exp_rows}
+            if not conditions:
+                raise ValueError(f"{experiment}: 분석할 평가 결과가 없습니다.")
         validate_expected_rows(
             exp_rows, set(split_questions), conditions, doc_formats, experiment,
         )
+        all_conditions |= conditions
+        all_formats |= doc_formats
         rows.extend(exp_rows)
 
     if len(splits) != 1:
@@ -684,6 +767,11 @@ def main() -> None:
     )
     if is_final:
         validate_final_settings(pairs, all_conditions, all_formats)
+        expected_rows = (
+            len(all_conditions) * len(FINAL_DOC_FORMATS) * FINAL_TEST_QUESTION_COUNT
+        )
+        if len(rows) != expected_rows:
+            raise ValueError(f"최종 Test 결과 행 수가 다릅니다: {len(rows)} != {expected_rows}")
 
     summary = summarize_conditions(rows)
     comparisons, skipped = run_comparisons(
