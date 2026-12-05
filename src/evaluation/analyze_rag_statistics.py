@@ -106,12 +106,18 @@ SIGNIFICANT_LOWER = "condition이 유의하게 낮음"
 # 보조 정규화 지표
 # ---------------------------------------------------------------------------
 
-# 질문이 하루 기준 횟수를 묻는지 ("11일"의 일부인 "1일"은 제외)
+# 질문이 "하루(1일) 복용 횟수"를 직접 묻는지 (화이트리스트).
+#   "하루 몇 번", "하루에 몇 회", "1일 몇 번", "하루 복용 횟수", "1일 복용 횟수"
+# "11일"의 일부인 "1일"은 제외한다.
 _DAILY_QUESTION = re.compile(
-    r"하루|(?<!\d)1 ?일 ?(?:에 ?)?몇|(?<!\d)1 ?일 ?(?:복용 ?)?횟수|일일"
+    r"(?:하루|(?<!\d)1 ?일)(?: ?에)? ?(?:몇 ?(?:번|회)|(?:복용 ?)?횟수)"
 )
-# 하루 기준이 아닌 질문 ("하루 건너", "하루 걸러", 총·누적 횟수)
-_NOT_DAILY_QUESTION = re.compile(r"건너|걸러|총|누적|전체")
+# 일일 복용 횟수가 아닌 것을 묻는 질문: 기간 전체·총 횟수, 하루 최대/최소, 특정 시간대,
+# 하루 건너/걸러 등
+_NOT_DAILY_QUESTION = re.compile(
+    r"건너|걸러|총|누적|전체|기간|동안|며칠|최대|최소|최고|많이|적게|이상|이하|넘"
+    r"|아침|점심|저녁|밤|자기 ?전|취침|식전|식후|공복|오전|오후|새벽"
+)
 # 하루가 아닌 다른 기간 (질문·답변 공통)
 _OTHER_PERIOD = re.compile(
     r"일주일|주일|매주|주에|주 ?\d|\d+ ?주|격일|이틀|사흘|\d+ ?일 ?(?:마다|간|에 ?한)|마다|해에|한 ?해"
@@ -210,7 +216,13 @@ def _is_binary(value: Any) -> bool:
 
 
 def index_questions(questions: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
-    """질문 ID 유일성을 확인하고 qid -> 질문 사전을 만든다."""
+    """질문 레코드의 필수 필드·타입과 ID 유일성을 확인하고 qid -> 질문 사전을 만든다."""
+    for i, q in enumerate(questions):
+        if not isinstance(q, dict):
+            raise ValueError(f"{i}번째 질문이 객체가 아닙니다.")
+        for key in ("qid", "patient_id", "question", "question_type", "answer"):
+            if not isinstance(q.get(key), str):
+                raise ValueError(f"{i}번째 질문의 {key}가 문자열이 아닙니다: {q.get(key)!r}")
     counts = Counter(q["qid"] for q in questions)
     duplicated = sorted(q for q, n in counts.items() if n > 1)
     if duplicated:
@@ -354,8 +366,8 @@ def validate_statistics_settings(n_resamples: Any, confidence_level: Any, seed: 
             or not isinstance(confidence_level, (int, float))
             or not 0 < confidence_level < 1):
         raise ValueError(f"confidence_level은 0과 1 사이 숫자여야 합니다: {confidence_level!r}")
-    if isinstance(seed, bool) or not isinstance(seed, int):
-        raise ValueError(f"seed는 정수여야 합니다: {seed!r}")
+    if isinstance(seed, bool) or not isinstance(seed, int) or seed < 0:
+        raise ValueError(f"seed는 음이 아닌 정수여야 합니다: {seed!r}")
 
 
 def question_set_fingerprints(questions: list[dict[str, Any]]) -> tuple[str, str]:
@@ -369,6 +381,25 @@ def question_set_fingerprints(questions: list[dict[str, Any]]) -> tuple[str, str
         hashlib.sha256(qids.encode("utf-8")).hexdigest(),
         hashlib.sha256(content.encode("utf-8")).hexdigest(),
     )
+
+
+def validate_final_split_patients(test_patients: Any) -> None:
+    """필터링 전 원본 split 파일의 test 환자 목록 검증 (수·중복·사전 확정 집합)."""
+    if not isinstance(test_patients, list) or not all(isinstance(p, str) for p in test_patients):
+        raise ValueError("split 파일의 test 환자 목록이 문자열 리스트가 아닙니다.")
+    duplicated = sorted({p for p in test_patients if test_patients.count(p) > 1})
+    if duplicated:
+        raise ValueError(f"split 파일의 test 환자 ID가 중복됩니다: {duplicated[:5]}")
+    if len(test_patients) != len(FINAL_TEST_PATIENTS):
+        raise ValueError(
+            f"split 파일의 test 환자 수가 {len(FINAL_TEST_PATIENTS)}명이 아닙니다: "
+            f"{len(test_patients)}"
+        )
+    if set(test_patients) != FINAL_TEST_PATIENTS:
+        raise ValueError(
+            "split 파일의 test 환자 집합이 사전 확정 집합과 다릅니다: "
+            f"{sorted(set(test_patients) ^ FINAL_TEST_PATIENTS)[:5]}"
+        )
 
 
 def validate_final_questions(split: str, questions: list[dict[str, Any]]) -> None:
@@ -481,10 +512,7 @@ def paired_bootstrap(
     seed: int,
 ) -> dict[str, Any]:
     """환자 단위 paired bootstrap으로 (condition - reference) 차이의 신뢰구간을 구한다."""
-    if n_resamples <= 0:
-        raise ValueError("재표본 횟수는 양수여야 합니다.")
-    if not 0 < confidence_level < 1:
-        raise ValueError("신뢰수준은 0과 1 사이여야 합니다.")
+    validate_statistics_settings(n_resamples, confidence_level, seed)
     if set(condition_totals) != set(reference_totals):
         raise ValueError("두 조건의 환자 목록이 다릅니다.")
     if not condition_totals:
@@ -716,6 +744,12 @@ def main() -> None:
         split_question_list = filter_questions_by_split(all_questions, split)
         split_questions = index_questions(split_question_list)
         if experiment == "final":
+            # 필터링 전 원본 split 파일부터 확인한다 (질문 없는 환자 추가, 중복 ID 방지).
+            if split != FINAL_SPLIT:
+                raise ValueError(f"최종 Test split은 {FINAL_SPLIT}이어야 합니다: {split!r}")
+            split_file = PROJECT_ROOT / config["paths"]["splits_dir"] / "patient_split.json"
+            split_data = json.loads(split_file.read_bytes().decode("utf-8"))
+            validate_final_split_patients(split_data.get(FINAL_SPLIT))
             validate_final_questions(split, split_question_list)
         configured_conditions = {c["id"] for c in exp_settings["conditions"]}
         doc_formats = set(exp_settings["doc_formats"])

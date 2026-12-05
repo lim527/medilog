@@ -23,6 +23,7 @@ from src.evaluation.analyze_rag_statistics import (
     validate_comparisons,
     validate_expected_rows,
     validate_final_questions,
+    validate_final_split_patients,
     validate_final_settings,
     validate_statistics_settings,
 )
@@ -70,6 +71,19 @@ def test_daily_questions_are_included(question):
     "하루 건너 총 몇 번 먹어요?",
     "하루 걸러 몇 번 먹어요?",
     "하루에 총 몇 번 먹었어요?",
+    # 3차 리뷰: 처방 기간 전체, 하루 최대, 특정 시간대 질문
+    "처방 기간 동안 하루 몇 번 먹어요?",
+    "하루 최대 몇 번까지 먹어도 돼요?",
+    "하루 몇 번 이상 먹으면 안 돼요?",
+    "아침에 하루 몇 번 먹어요?",
+    "하루 중 저녁에 몇 번 먹어요?",
+    "식후 하루 몇 번 먹어요?",
+    "하루 몇 알 먹어요?",
+    "하루 전에 몇 번 먹었어요?",
+    # 3차 리뷰에 적힌 반례 그대로
+    "하루 한 번 먹던 약은 이번 처방 기간에 몇 번 복용하나요?",
+    "하루에 최대 몇 번까지 복용할 수 있나요?",
+    "하루 중 아침에는 몇 번 복용하나요?",
 ])
 def test_non_daily_questions_are_excluded(question):
     assert daily_frequency_gold(_q(question)) is None
@@ -437,7 +451,7 @@ def test_real_test_split_matches_fixed_fingerprint():
 @pytest.mark.parametrize("n, conf, seed", [
     (0, 0.95, 42), (True, 0.95, 42), (100.0, 0.95, 42), ("100", 0.95, 42),
     (100, 1.0, 42), (100, 0, 42), (100, True, 42), (100, "0.95", 42),
-    (100, 0.95, "42"), (100, 0.95, 4.2), (100, 0.95, True),
+    (100, 0.95, "42"), (100, 0.95, 4.2), (100, 0.95, True), (100, 0.95, -1),
 ])
 def test_statistics_settings_types(n, conf, seed):
     with pytest.raises(ValueError):
@@ -469,3 +483,55 @@ def test_read_jsonl_keeps_u2028_inside_strings(tmp_path):
         encoding="utf-8",
     )
     assert read_jsonl_with_hash(p)[0] == rows
+
+
+# ---------------------------------------------------------------------------
+# 3차 리뷰: 필터링 전 원본 split 검증, 실제 질문 템플릿 유지
+# ---------------------------------------------------------------------------
+
+def test_final_split_patients():
+    patients = sorted(FINAL_TEST_PATIENTS)
+    validate_final_split_patients(patients)
+    for bad in (
+        patients + ["P999"],             # 질문 없는 환자 추가
+        patients + [patients[0]],        # 중복 ID
+        patients[1:] + [patients[1]],    # 수는 같지만 중복
+        patients[1:],                    # 환자 누락
+        patients[1:] + ["P999"],         # 수는 같지만 다른 환자
+        "P005",                          # 리스트가 아님
+        None,
+    ):
+        with pytest.raises(ValueError):
+            validate_final_split_patients(bad)
+
+
+def test_real_daily_question_templates_still_included():
+    """실제 질문 파일의 하루 횟수 질문 템플릿이 그대로 대상인지 확인한다."""
+    from pathlib import Path
+
+    path = Path(__file__).resolve().parents[1] / "data" / "evaluation" / "questions.jsonl"
+    if not path.is_file():
+        pytest.skip("질문 파일이 없습니다.")
+    questions, _ = read_jsonl_with_hash(path)
+    for q in questions:
+        if q["question_type"] != "frequency" or q["answer"] == "필요시":
+            continue
+        has_daily_word = "하루" in q["question"]
+        assert (daily_frequency_gold(q) is not None) == has_daily_word, q["question"]
+
+
+@pytest.mark.parametrize("n, conf, seed", [(0, 0.95, 42), (100, 1.5, 42), (100, 0.95, -1), (True, 0.95, 42)])
+def test_paired_bootstrap_validates_settings(n, conf, seed):
+    a = {"P1": (1, 1), "P2": (0, 1)}
+    with pytest.raises(ValueError):
+        paired_bootstrap(a, dict(a), n, conf, seed)
+
+
+@pytest.mark.parametrize("bad", [
+    {"qid": None}, {"patient_id": 1}, {"question": None}, {"question_type": 3}, {"answer": None},
+])
+def test_index_questions_validates_fields(bad):
+    with pytest.raises(ValueError):
+        index_questions([{**DAILY_Q, **bad}])
+    with pytest.raises(ValueError):
+        index_questions(["not a dict"])
