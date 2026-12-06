@@ -351,6 +351,30 @@
         "wrong_ratio": 0.0,
         "missing_ratio": 0.0
       }
+    },
+    "date_link_all_spans": {
+      "table": {
+        "rx_total": 881,
+        "correct": 881,
+        "wrong": 0,
+        "missing": 0,
+        "wrong_rx_ids": [],
+        "missing_rx_ids": [],
+        "correct_ratio": 1.0,
+        "wrong_ratio": 0.0,
+        "missing_ratio": 0.0
+      },
+      "narrative": {
+        "rx_total": 881,
+        "correct": 881,
+        "wrong": 0,
+        "missing": 0,
+        "wrong_rx_ids": [],
+        "missing_rx_ids": [],
+        "correct_ratio": 1.0,
+        "wrong_ratio": 0.0,
+        "missing_ratio": 0.0
+      }
     }
   },
   "generalization/fixed_256": {
@@ -809,6 +833,72 @@
         "correct_ratio": 0.2690124858115778,
         "wrong_ratio": 0.0,
         "missing_ratio": 0.7309875141884222
+      }
+    },
+    "date_link_all_spans": {
+      "table": {
+        "rx_total": 881,
+        "correct": 0,
+        "wrong": 0,
+        "missing": 881,
+        "wrong_rx_ids": [],
+        "missing_rx_ids": [
+          "P005-V1-R1",
+          "P005-V1-R2",
+          "P005-V10-R1",
+          "P005-V10-R2",
+          "P005-V10-R3",
+          "P005-V10-R4",
+          "P005-V2-R1",
+          "P005-V2-R2",
+          "P005-V2-R3",
+          "P005-V2-R4",
+          "P005-V2-R5",
+          "P005-V3-R1",
+          "P005-V3-R2",
+          "P005-V3-R3",
+          "P005-V3-R4",
+          "P005-V3-R5",
+          "P005-V3-R6",
+          "P005-V3-R7",
+          "P005-V4-R1",
+          "P005-V4-R2"
+        ],
+        "correct_ratio": 0.0,
+        "wrong_ratio": 0.0,
+        "missing_ratio": 1.0
+      },
+      "narrative": {
+        "rx_total": 881,
+        "correct": 233,
+        "wrong": 0,
+        "missing": 648,
+        "wrong_rx_ids": [],
+        "missing_rx_ids": [
+          "P005-V10-R1",
+          "P005-V10-R2",
+          "P005-V10-R3",
+          "P005-V10-R4",
+          "P005-V4-R4",
+          "P005-V5-R1",
+          "P005-V5-R2",
+          "P005-V5-R3",
+          "P005-V6-R1",
+          "P005-V6-R2",
+          "P005-V6-R3",
+          "P005-V6-R4",
+          "P005-V6-R5",
+          "P005-V7-R1",
+          "P005-V7-R2",
+          "P005-V7-R3",
+          "P005-V7-R4",
+          "P005-V8-R1",
+          "P005-V8-R2",
+          "P005-V8-R3"
+        ],
+        "correct_ratio": 0.264472190692395,
+        "wrong_ratio": 0.0,
+        "missing_ratio": 0.735527809307605
       }
     }
   }

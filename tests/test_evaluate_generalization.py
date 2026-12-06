@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 
 from src.chunking import learned_chunker
+from src.chunking.registry import get_chunker
 from src.evaluation import evaluate_generalization as eg
 from src.preprocess.split_dataset import load_splits
 
@@ -177,3 +178,121 @@ def test_real_date_rule_chunks_on_original_test_documents():
         by_doc.setdefault(c["document_id"], []).append(c)
     for d in eg.date_link_scores(spans, by_doc).values():
         assert d["correct_ratio"] == 1.0 and d["wrong"] == 0
+
+
+def test_date_link_all_spans_checks_every_chunk():
+    # 처방 V1-R1이 두 청크로 나뉨: 첫 청크에는 맞는 날짜, 뒤 청크에는 날짜 없음 / 다른 방문 날짜
+    doc = _doc()
+    doc["spans"].append({"rx_id": "V1-R1", "visit_id": "V1", "start": 22, "end": 25})
+    base = [_rx_chunk(12, 21, [0, 10]), None, _rx_chunk(42, 50, [30, 40])]
+
+    base[1] = _rx_chunk(21, 26, None)
+    first = eg.date_link_scores([doc], {"D": base})["narrative"]
+    whole = eg.date_link_scores([doc], {"D": base}, all_spans=True)["narrative"]
+    assert (first["correct"], first["missing"]) == (2, 0)          # 첫 span 기준은 뒤 청크를 보지 않는다
+    assert (whole["correct"], whole["wrong"], whole["missing"]) == (1, 0, 1)
+    assert whole["missing_rx_ids"] == ["V1-R1"]
+
+    base[1] = _rx_chunk(21, 26, [30, 40])                          # 뒤 청크에 V2 날짜 → 틀림이 없음보다 우선
+    whole = eg.date_link_scores([doc], {"D": base}, all_spans=True)["narrative"]
+    assert (whole["correct"], whole["wrong"], whole["missing"]) == (1, 1, 0)
+
+    # span을 덮는 청크가 하나도 없으면 없음
+    whole = eg.date_link_scores([doc], {"D": [_rx_chunk(42, 50, [30, 40])]}, all_spans=True)["narrative"]
+    assert (whole["correct"], whole["missing"]) == (1, 1)
+
+
+# ---------------------------------------------------------------------------
+# Gold ID 검증 (PR 리뷰, 2026-12-06)
+# ---------------------------------------------------------------------------
+
+def _duplicate_record(m):
+    m["data"]["records"].append(dict(m["data"]["records"][0]))
+
+
+def _duplicate_gold(m):
+    m["data"]["record_spans"].append(dict(m["data"]["record_spans"][0]))
+
+
+def _orphan_gold(m):
+    m["data"]["generalization_record_spans"].append(
+        {**m["data"]["generalization_record_spans"][0], "document_id": "P999-narrative-gen"})
+
+
+def _wrong_visit_id(m):
+    # 처방 ID는 그대로 두고 방문 ID만 다른 방문으로 바꾼다
+    doc = m["data"]["record_spans"][0]
+    other = next(d["visit_id"] for d in doc["date_spans"] if d["visit_id"] != doc["spans"][0]["visit_id"])
+    doc["spans"][0]["visit_id"] = other
+
+
+def _unknown_date_visit(m):
+    m["data"]["generalization_record_spans"][0]["date_spans"][0]["visit_id"] = "P999-V1"
+
+
+@pytest.mark.parametrize("breaker, message", [
+    (_duplicate_record, "원문 문서 ID 중복"),
+    (_duplicate_gold, "gold 문서 ID 중복"),
+    (_orphan_gold, "원문 없는 gold 문서"),
+    (_wrong_visit_id, "방문 ID .* 처방 이력"),
+    (_unknown_date_visit, "date_spans 방문 ID"),
+])
+def test_invalid_gold_ids_raise_and_save_nothing(mock, breaker, message):
+    breaker(mock)
+    with pytest.raises(ValueError, match=message):
+        mock["run"]()
+    assert not mock["metrics"].exists()
+
+
+# ---------------------------------------------------------------------------
+# 실제 청커로 두 세트 전체 경로 실행 (Fixed256·R0·R1, A0는 체크포인트가 있을 때만)
+# ---------------------------------------------------------------------------
+
+@pytest.fixture
+def real_metrics(mock, monkeypatch):
+    """가짜 청커 대신 registry의 실제 청커로 main()을 돌린 metrics.json."""
+    monkeypatch.setattr(eg, "_chunk", lambda method, records, config: get_chunker(method, CONFIG)(records))
+    if not (learned_chunker.checkpoint_dir("learned_a0", CONFIG) / "config.json").exists():
+        methods = [m for m in eg.evaluation_methods(CONFIG) if not m.startswith("learned_")]
+        monkeypatch.setattr(eg, "evaluation_methods", lambda config: methods)
+    mock["run"]()
+    return json.loads(mock["metrics"].read_text(encoding="utf-8"))
+
+
+def test_real_chunkers_on_both_sets(real_metrics):
+    methods = {key.split("/")[1] for key in real_metrics}
+    assert {"fixed_256", "simple_rule", "simple_rule_date"} <= methods
+    for set_name in ("original", "generalization"):
+        for method in methods:
+            m = real_metrics[f"{set_name}/{method}"]
+            for fmt in eg.FORMATS:
+                # 형식별 분모가 양수
+                assert m["rx"][fmt]["rx_total"] > 0
+                assert m["size"][fmt]["n_chunks"] > 0
+                b = m["boundary"][fmt]["all"]
+                assert b["tp"] + b["fn"] > 0
+
+
+def test_real_date_link_counts_sum_to_total(real_metrics):
+    for set_name in ("original", "generalization"):
+        m = real_metrics[f"{set_name}/simple_rule_date"]
+        for key in ("date_link", "date_link_all_spans"):
+            for fmt in eg.FORMATS:
+                d = m[key][fmt]
+                assert d["rx_total"] == m["rx"][fmt]["rx_total"] > 0
+                assert d["correct"] + d["wrong"] + d["missing"] == d["rx_total"]
+
+
+def test_real_r0_r1_boundary_and_rx_equal(real_metrics):
+    # R1은 start/end가 R0와 같으므로 경계 지표·처방 보존율이 같아야 한다
+    for set_name in ("original", "generalization"):
+        r0, r1 = real_metrics[f"{set_name}/simple_rule"], real_metrics[f"{set_name}/simple_rule_date"]
+        assert r0["boundary"] == r1["boundary"]
+        assert r0["rx"] == r1["rx"]
+
+
+def test_real_learned_a0_runs(real_metrics):
+    if "original/learned_a0" not in real_metrics:
+        pytest.skip("learned_a0 체크포인트가 로컬에 없음")
+    for set_name in ("original", "generalization"):
+        assert real_metrics[f"{set_name}/learned_a0"]["rx"]["narrative"]["rx_total"] > 0
