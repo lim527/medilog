@@ -1,5 +1,16 @@
 """
-일반화 평가: test 환자 30명의 기존 문서와 일반화 문서(render_generalization.py)를 R0·A0로 청킹해서 비교한다.
+일반화 평가: test 환자 30명의 기존 문서와 일반화 문서(render_generalization.py)를 청킹해서 비교한다.
+
+평가 방법 (2026-12-05): 최종 Test 비교 조건(configs/default.yaml rag_comparison_final)의 청킹 방법 전체
+    (Fixed256, R0, A0, R1 날짜 포함 규칙. Full-document는 청킹이 없어 제외, A3 = A0라 learned_a0 하나).
+    "original" 세트 결과가 Test 경계 F1이고, "generalization" 세트 결과가 새 표현에서의 일반화 성능이다.
+    R1(simple_rule_date)은 start/end가 R0와 같아 경계 F1·처방 보존율도 R0와 같다 (청크를 나누는 방식은 같음).
+    그래서 R1에는 날짜 연결 정확도를 따로 잰다: 처방 청크에 붙인 날짜 문장이 gold 방문 날짜(date_spans)를
+    포함하는지 → 맞음 / 틀림(다른 방문 날짜) / 없음(붙이지 않음). 두 가지 기준으로 잰다 (PR 리뷰, 2026-12-06).
+      - date_link: 처방의 첫 span이 든 청크 하나만 본다 (경계 평가와 같은 기준)
+      - date_link_all_spans: 처방 근거 span이 걸친 청크 전부를 본다. 처방이 여러 청크로 나뉘었을 때
+        뒤쪽 청크의 날짜 누락·오연결까지 잡는다 (하나라도 틀림 → 틀림, 틀림 없이 하나라도 없음 → 없음).
+        span 일부라도 어떤 청크에도 덮이지 않으면 그 부분은 날짜가 없는 것으로 보고 없음으로 센다
 
 정답 위치 파일(record_spans, generalization_record_spans)을 읽으므로 평가 코드(src/evaluation/)에 둔다.
 지표는 evaluate_chunk_boundaries.py의 boundary_scores(경계 F1, ambiguous 제외)·rx_scores(처방 보존율·순도)를 그대로 쓰고,
@@ -7,6 +18,9 @@
 
 저장 전 입력 검증 (하나라도 틀리면 ValueError, 결과 파일을 하나도 쓰지 않음):
     - 환자·문서 구성: split의 test 환자가 전부 있고 환자마다 서술형·표형 문서가 하나씩 (두 세트 모두)
+    - 문서 ID: 원문·gold 각각 document_id 중복이 없고, 원문과 gold 문서가 일대일로 대응하는지
+    - 처방·방문 ID: gold span의 (rx_id, visit_id)가 환자 처방 이력의 처방·방문과 맞는지,
+      date_spans의 visit_id가 그 환자의 방문인지
     - 원문과 gold 대응: 문서마다 gold가 있고, span·date_spans·sentences 오프셋이 원문 범위 안이며 앞뒤 공백 없이
       원문과 맞는지. 환자의 모든 처방에 span이 있고 그 원문에 약 이름이 있는지, 모든 방문에 날짜 span이 정확히
       하나 있고 그 방문 날짜(normalize_date)를 가리키는지, 환자에 없는 처방의 span이 없는지
@@ -14,7 +28,7 @@
     - 청커 출력: 빈 목록이 아니고, 평가하는 모든 문장 시작점이 어떤 청크 안에 있는지
 
 출력 (paths.generalization_results_dir):
-    metrics.json             세트·방법별 지표 (Git 추적, docs/project_context.md 표의 근거)
+    metrics.json             세트·방법별 지표 (Git 추적, docs/project_context.md 표의 근거, R1은 date_link 포함)
     ambiguous_pairs.jsonl    ambiguous 경계마다 R0·A0가 나눴는지 (Git 무시)
     a0_errors.jsonl          A0가 틀린 경계 (ambiguous 제외) + 앞뒤 문장 (Git 무시)
 
@@ -26,18 +40,19 @@ from __future__ import annotations
 
 import json
 import statistics
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
 
-from src.chunking import learned_chunker, simple_rule_chunker
+from src.chunking import learned_chunker
+from src.chunking.registry import get_chunker
 from src.evaluation.evaluate_chunk_boundaries import _chunk_index, boundary_scores, rx_scores
 from src.preprocess.make_boundary_labels import LABEL_AMBIGUOUS, LABEL_BOUNDARY, build_all_samples
 from src.preprocess.split_dataset import load_splits
 from src.preprocess.validate_records import date_or_none
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-METHODS = ("simple_rule", "learned_a0")
+FULL_DOCUMENT = "full_document"
 FORMATS = ("narrative", "table")
 SETS = {"original": ("records", "record_spans"), "generalization": ("generalization_records", "generalization_record_spans")}
 
@@ -47,10 +62,80 @@ def _read_jsonl(path: Path) -> list[dict[str, Any]]:
         return [json.loads(line) for line in f if line.strip()]
 
 
+def evaluation_methods(config: dict[str, Any]) -> list[str]:
+    """최종 Test 비교 조건에 나오는 청킹 방법 (설정 순서, 중복·Full-document 제외)."""
+    methods = [c["method"] for c in config["rag_comparison_final"]["conditions"] if c["method"] != FULL_DOCUMENT]
+    return list(dict.fromkeys(methods))
+
+
 def _chunk(method: str, records: list[dict[str, Any]], config: dict[str, Any]) -> list[dict[str, Any]]:
-    if method == "simple_rule":
-        return simple_rule_chunker.chunk_all_documents(records, config["chunking"]["sentence_splitter"])
-    return learned_chunker.chunk_all_documents(records, method, config)
+    return get_chunker(method, config)(records)
+
+
+def _link_status(chunk: dict[str, Any], gold: tuple[int, int] | None) -> str:
+    """청크 하나에 붙은 날짜 문장(metadata.date_span)이 gold 방문 날짜 span을 포함하는지."""
+    attached = (chunk.get("metadata") or {}).get("date_span")
+    if not attached:
+        return "missing"
+    if gold is not None and attached[0] <= gold[0] and gold[1] <= attached[1]:
+        return "correct"
+    return "wrong"
+
+
+def _covered(span: dict[str, Any], chunks: list[dict[str, Any]]) -> bool:
+    """span [start, end) 전체가 청크 구간들의 합집합으로 빈틈없이 덮이는지."""
+    pos = span["start"]
+    for c in sorted(chunks, key=lambda c: c["start"]):
+        if c["start"] > pos:
+            break
+        pos = max(pos, c["end"])
+        if pos >= span["end"]:
+            return True
+    return pos >= span["end"]
+
+
+def date_link_scores(record_spans: list[dict[str, Any]], chunks_by_doc: dict[str, list[dict[str, Any]]],
+                     all_spans: bool = False) -> dict[str, Any]:
+    """처방마다 그 처방이 든 청크에 붙은 날짜 문장이 gold 방문 날짜를 가리키는지.
+
+    all_spans=False (date_link): 처방의 첫 span 시작 위치가 든 청크 하나만 본다 (경계 평가와 같은 기준).
+    all_spans=True (date_link_all_spans): 처방의 모든 span과 겹치는 청크를 전부 본다.
+        우선순위: 하나라도 틀림 → 틀림 / 틀림 없이 하나라도 없음 → 없음 / 전부 맞음 → 맞음
+        "없음"에는 span 일부라도 청크에 덮이지 않은 경우도 들어간다 (덮이지 않은 부분은 날짜가 연결되지 않음)
+    맞음: 붙인 날짜 문장 구간이 그 처방 방문의 gold 날짜 span을 포함 / 틀림: 다른 구간 / 없음: 날짜를 붙이지 않음.
+    correct + wrong + missing = rx_total (처방마다 정확히 하나로 센다).
+    """
+    out: dict[str, Any] = {}
+    for doc in record_spans:
+        agg = out.setdefault(doc["format"], {"rx_total": 0, "correct": 0, "wrong": 0, "missing": 0,
+                                              "wrong_rx_ids": [], "missing_rx_ids": []})
+        chunks = chunks_by_doc.get(doc["document_id"], [])
+        gold_date = {d["visit_id"]: (d["start"], d["end"]) for d in doc["date_spans"]}
+        spans_by_rx: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for sp in doc["spans"]:
+            spans_by_rx[sp["rx_id"]].append(sp)
+        for rx_id, spans in sorted(spans_by_rx.items()):
+            agg["rx_total"] += 1
+            gold = gold_date.get(spans[0]["visit_id"])
+            if all_spans:
+                holders = [c for c in chunks if any(c["start"] < sp["end"] and sp["start"] < c["end"] for sp in spans)]
+                found = {_link_status(c, gold) for c in holders}
+                if not all(_covered(sp, holders) for sp in spans):
+                    found.add("missing")
+                status = "wrong" if "wrong" in found else "missing" if "missing" in found else "correct"
+            else:
+                i = _chunk_index(chunks, min(sp["start"] for sp in spans))
+                status = _link_status(chunks[i], gold) if i is not None else "missing"
+            agg[status] += 1
+            if status != "correct":
+                agg[f"{status}_rx_ids"].append(rx_id)
+    for agg in out.values():
+        n = agg["rx_total"]
+        for key in ("correct", "wrong", "missing"):
+            agg[f"{key}_ratio"] = agg[key] / n if n else 0.0
+        agg["wrong_rx_ids"] = agg["wrong_rx_ids"][:20]
+        agg["missing_rx_ids"] = agg["missing_rx_ids"][:20]
+    return out
 
 
 def _is_split(sample: dict[str, Any], chunks: list[dict[str, Any]]) -> bool:
@@ -71,8 +156,26 @@ def validate_inputs(records: list[dict[str, Any]], record_spans: list[dict[str, 
         elif sorted(formats[pid]) != sorted(FORMATS):
             errors.append(f"{pid}: 문서 구성 {sorted(formats[pid])} (서술형·표형 하나씩이어야 함)")
 
+    # 문서 ID 중복·일대일 대응 (중복이 있으면 dict로 바꿀 때 한쪽이 조용히 사라진다)
+    for name, rows in (("원문", records), ("gold", record_spans)):
+        counts = Counter(x["document_id"] for x in rows)
+        errors += [f"{did}: {name} 문서 ID 중복 {n}개" for did, n in sorted(counts.items()) if n > 1]
+    record_ids = {r["document_id"] for r in records}
+    errors += [f"{d['document_id']}: 원문 없는 gold 문서" for d in record_spans if d["document_id"] not in record_ids]
+
     visits = {p["patient_id"]: p["visits"] for p in patients}
     gold = {d["document_id"]: d for d in record_spans}
+    for d in record_spans:
+        # 처방 ID와 방문 ID가 처방 이력과 맞는지
+        pv = visits.get(d["patient_id"], [])
+        rx_visit = {rx["rx_id"]: v["visit_id"] for v in pv for rx in v["prescriptions"]}
+        visit_ids = {v["visit_id"] for v in pv}
+        for x in d["spans"]:
+            if x["rx_id"] in rx_visit and rx_visit[x["rx_id"]] != x["visit_id"]:
+                errors.append(f"{d['document_id']}: {x['rx_id']} span의 방문 ID {x['visit_id']}가 "
+                              f"처방 이력({rx_visit[x['rx_id']]})과 다름")
+        errors += [f"{d['document_id']}: date_spans 방문 ID {x['visit_id']}가 환자 방문에 없음"
+                   for x in d["date_spans"] if x["visit_id"] not in visit_ids]
     for r in records:
         did, text = r["document_id"], r["text"]
         d = gold.get(did)
@@ -133,6 +236,7 @@ def _size_stats(chunks: list[dict[str, Any]], fmt_of: dict[str, str]) -> dict[st
 def main() -> None:
     config = learned_chunker.load_config()
     paths = config["paths"]
+    methods = evaluation_methods(config)
     test_ids = set(load_splits(str(PROJECT_ROOT / paths["splits_dir"]))["test"])
     patients = [p for p in _read_jsonl(PROJECT_ROOT / paths["patients"]) if p["patient_id"] in test_ids]
 
@@ -153,7 +257,7 @@ def main() -> None:
         fmt_of = {r["document_id"]: r["format"] for r in records}
         print(f"[{set_name}] 문서 {len(records)}개, 문장 쌍 {len(samples)}개")
 
-        for method in METHODS:
+        for method in methods:
             chunks = _chunk(method, records, config)
             by_doc: dict[str, list[dict[str, Any]]] = defaultdict(list)
             for c in chunks:
@@ -166,6 +270,10 @@ def main() -> None:
                 agg["broken_rx_ids"] = agg["broken_rx_ids"][:20]
             metrics[f"{set_name}/{method}"] = {
                 "boundary": boundary_scores(samples, by_doc), "rx": rx, "size": _size_stats(chunks, fmt_of)}
+            if method == "simple_rule_date":
+                metrics[f"{set_name}/{method}"]["date_link"] = date_link_scores(record_spans, by_doc)
+                metrics[f"{set_name}/{method}"]["date_link_all_spans"] = date_link_scores(
+                    record_spans, by_doc, all_spans=True)
 
             for s in samples:
                 split = _is_split(s, by_doc[s["document_id"]])
@@ -185,6 +293,25 @@ def main() -> None:
         with open(out_dir / name, "w", encoding="utf-8") as f:
             f.writelines(json.dumps(r, ensure_ascii=False) + "\n" for r in rows)
     print(f"저장: {out_dir} (ambiguous {len(ambiguous_rows)}줄, A0 오류 {len(error_rows)}개)")
+    print_summary(metrics)
+
+
+def print_summary(metrics: dict[str, Any]) -> None:
+    """세트·방법별 경계 F1, 처방 보존율, R1 날짜 연결 정확도를 한 줄씩 출력한다."""
+    for key, m in metrics.items():
+        for fmt in FORMATS:
+            b, rx = m["boundary"].get(fmt, {}), m["rx"].get(fmt, {})
+            line = (f"{key:32s} {fmt:9s} F1 {b.get('all', {}).get('f1', 0):.3f} "
+                    f"(머리말 제외 {b.get('rx_only', {}).get('f1', 0):.3f}) "
+                    f"처방 보존율 {rx.get('rx_intact_ratio', 0):.3f}")
+            if "date_link" in m and fmt in m["date_link"]:
+                d = m["date_link"][fmt]
+                line += (f" | 날짜 연결 맞음 {d['correct_ratio']:.3f} 틀림 {d['wrong_ratio']:.3f} "
+                         f"없음 {d['missing_ratio']:.3f}")
+                a = m["date_link_all_spans"][fmt]
+                line += (f" (전체 span 맞음 {a['correct_ratio']:.3f} 틀림 {a['wrong_ratio']:.3f} "
+                         f"없음 {a['missing_ratio']:.3f})")
+            print(line)
 
 
 if __name__ == "__main__":
