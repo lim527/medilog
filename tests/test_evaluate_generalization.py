@@ -202,6 +202,47 @@ def test_date_link_all_spans_checks_every_chunk():
     assert (whole["correct"], whole["missing"]) == (1, 1)
 
 
+def test_date_link_all_spans_requires_span_coverage():
+    # V1-R1 span [12,20)과 [22,25). 청크는 맞는 날짜를 붙였지만 span 일부가 어떤 청크에도 덮이지 않음 → 없음
+    doc = _doc()
+    doc["spans"].append({"rx_id": "V1-R1", "visit_id": "V1", "start": 22, "end": 25})
+    v2 = _rx_chunk(42, 50, [30, 40])
+
+    def score(chunks):
+        d = eg.date_link_scores([doc], {"D": chunks}, all_spans=True)["narrative"]
+        return d["correct"], d["wrong"], d["missing"]
+
+    assert score([_rx_chunk(12, 26, [0, 10]), v2]) == (2, 0, 0)                          # 다 덮임 → 맞음
+    assert score([_rx_chunk(12, 18, [0, 10]), _rx_chunk(22, 26, [0, 10]), v2]) == (1, 0, 1)  # [18,20) 빠짐
+    assert score([_rx_chunk(12, 24, [0, 10]), v2]) == (1, 0, 1)                          # 뒤 span 끝 [24,25) 빠짐
+    assert score([_rx_chunk(12, 21, [0, 10]), v2]) == (1, 0, 1)                          # 뒤 span 전체 빠짐
+    # 맞닿은 두 청크로 빈틈없이 덮이면 맞음
+    assert score([_rx_chunk(12, 16, [0, 10]), _rx_chunk(16, 26, [0, 10]), v2]) == (2, 0, 0)
+
+
+@pytest.mark.parametrize("statuses, expected", [
+    # 처방 V1-R1을 덮는 두 청크의 날짜 상태 → 처방 판정 (우선순위: 틀림 > 없음 > 맞음)
+    (("correct", "correct"), "correct"),
+    (("correct", "missing"), "missing"),
+    (("missing", "correct"), "missing"),
+    (("correct", "wrong"), "wrong"),
+    (("wrong", "missing"), "wrong"),
+    (("missing", "wrong"), "wrong"),
+    (("missing", "missing"), "missing"),
+])
+def test_date_link_all_spans_priority(statuses, expected):
+    date_of = {"correct": [0, 10], "wrong": [30, 40], "missing": None}
+    doc = _doc()
+    doc["spans"].append({"rx_id": "V1-R1", "visit_id": "V1", "start": 22, "end": 25})
+    chunks = [_rx_chunk(12, 21, date_of[statuses[0]]), _rx_chunk(21, 26, date_of[statuses[1]]),
+              _rx_chunk(42, 50, [30, 40])]
+    d = eg.date_link_scores([doc], {"D": chunks}, all_spans=True)["narrative"]
+    assert d[expected] == 1 + (expected == "correct")    # V2-R1은 항상 맞음
+    assert d["correct"] + d["wrong"] + d["missing"] == d["rx_total"] == 2
+    if expected != "correct":
+        assert d[f"{expected}_rx_ids"] == ["V1-R1"]
+
+
 # ---------------------------------------------------------------------------
 # Gold ID 검증 (PR 리뷰, 2026-12-06)
 # ---------------------------------------------------------------------------

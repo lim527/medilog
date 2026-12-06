@@ -9,7 +9,8 @@
     포함하는지 → 맞음 / 틀림(다른 방문 날짜) / 없음(붙이지 않음). 두 가지 기준으로 잰다 (PR 리뷰, 2026-12-06).
       - date_link: 처방의 첫 span이 든 청크 하나만 본다 (경계 평가와 같은 기준)
       - date_link_all_spans: 처방 근거 span이 걸친 청크 전부를 본다. 처방이 여러 청크로 나뉘었을 때
-        뒤쪽 청크의 날짜 누락·오연결까지 잡는다 (하나라도 틀림 → 틀림, 틀림 없이 하나라도 없음 → 없음)
+        뒤쪽 청크의 날짜 누락·오연결까지 잡는다 (하나라도 틀림 → 틀림, 틀림 없이 하나라도 없음 → 없음).
+        span 일부라도 어떤 청크에도 덮이지 않으면 그 부분은 날짜가 없는 것으로 보고 없음으로 센다
 
 정답 위치 파일(record_spans, generalization_record_spans)을 읽으므로 평가 코드(src/evaluation/)에 둔다.
 지표는 evaluate_chunk_boundaries.py의 boundary_scores(경계 F1, ambiguous 제외)·rx_scores(처방 보존율·순도)를 그대로 쓰고,
@@ -81,13 +82,26 @@ def _link_status(chunk: dict[str, Any], gold: tuple[int, int] | None) -> str:
     return "wrong"
 
 
+def _covered(span: dict[str, Any], chunks: list[dict[str, Any]]) -> bool:
+    """span [start, end) 전체가 청크 구간들의 합집합으로 빈틈없이 덮이는지."""
+    pos = span["start"]
+    for c in sorted(chunks, key=lambda c: c["start"]):
+        if c["start"] > pos:
+            break
+        pos = max(pos, c["end"])
+        if pos >= span["end"]:
+            return True
+    return pos >= span["end"]
+
+
 def date_link_scores(record_spans: list[dict[str, Any]], chunks_by_doc: dict[str, list[dict[str, Any]]],
                      all_spans: bool = False) -> dict[str, Any]:
     """처방마다 그 처방이 든 청크에 붙은 날짜 문장이 gold 방문 날짜를 가리키는지.
 
     all_spans=False (date_link): 처방의 첫 span 시작 위치가 든 청크 하나만 본다 (경계 평가와 같은 기준).
     all_spans=True (date_link_all_spans): 처방의 모든 span과 겹치는 청크를 전부 본다.
-        하나라도 틀림 → 틀림 / 틀림 없이 하나라도 없음(또는 span을 덮는 청크가 없음) → 없음 / 전부 맞음 → 맞음
+        우선순위: 하나라도 틀림 → 틀림 / 틀림 없이 하나라도 없음 → 없음 / 전부 맞음 → 맞음
+        "없음"에는 span 일부라도 청크에 덮이지 않은 경우도 들어간다 (덮이지 않은 부분은 날짜가 연결되지 않음)
     맞음: 붙인 날짜 문장 구간이 그 처방 방문의 gold 날짜 span을 포함 / 틀림: 다른 구간 / 없음: 날짜를 붙이지 않음.
     correct + wrong + missing = rx_total (처방마다 정확히 하나로 센다).
     """
@@ -105,7 +119,9 @@ def date_link_scores(record_spans: list[dict[str, Any]], chunks_by_doc: dict[str
             gold = gold_date.get(spans[0]["visit_id"])
             if all_spans:
                 holders = [c for c in chunks if any(c["start"] < sp["end"] and sp["start"] < c["end"] for sp in spans)]
-                found = {_link_status(c, gold) for c in holders} or {"missing"}
+                found = {_link_status(c, gold) for c in holders}
+                if not all(_covered(sp, holders) for sp in spans):
+                    found.add("missing")
                 status = "wrong" if "wrong" in found else "missing" if "missing" in found else "correct"
             else:
                 i = _chunk_index(chunks, min(sp["start"] for sp in spans))
